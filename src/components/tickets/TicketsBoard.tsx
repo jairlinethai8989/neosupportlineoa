@@ -18,6 +18,12 @@ import { clsx } from 'clsx';
 import { Badge, Button } from '@/components/ui';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { translateTicketPriority, translateTicketStatus } from '@/lib/i18n/staff';
+import {
+  getTicketAgeDays,
+  getWorkgroupMeta,
+  normalizeImpactLevel,
+  normalizeWorkgroupCategory,
+} from '@/lib/tickets/triage';
 import type { TicketWorkspaceTicket } from '@/types/tickets';
 import styles from '@/app/(dashboard)/tickets/tickets-workspace.module.css';
 
@@ -218,6 +224,12 @@ export function TicketsBoard({
                     const hospitalName = ticket.organizations?.name || t('tickets.noHospital');
                     const isClaiming = claimingId === ticket.id;
                     const isClaimDisabled = isClaiming || isViewOnly;
+                    const impactLevel = normalizeImpactLevel(ticket.impact_level);
+                    const workgroup = getWorkgroupMeta(normalizeWorkgroupCategory(ticket.workgroup_category));
+                    const isClosedStatus = normalizedStatus === 'resolved' || normalizedStatus === 'closed';
+                    const ageDays =
+                      getTicketAgeDays(ticket.created_at, isClosedStatus ? ticket.resolved_at : null) ??
+                      0;
                     // eslint-disable-next-line @typescript-eslint/no-explicit-any
                     const customer = ticket.customers as any;
 
@@ -237,7 +249,14 @@ export function TicketsBoard({
                           >
                             #{ticket.ticket_no}
                           </Link>
-                          <PriorityBadge priority={ticket.priority || ''} locale={locale} />
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                            {impactLevel === 'major' && (
+                              <Badge size="sm" variant="danger">
+                                {locale === 'th' ? 'เรื่องหลัก' : 'Major'}
+                              </Badge>
+                            )}
+                            <PriorityBadge priority={ticket.priority || ''} locale={locale} />
+                          </div>
                         </div>
 
                         {ticket.created_at && (
@@ -255,15 +274,66 @@ export function TicketsBoard({
                                 hour12: false,
                               })}
                             </span>
-                            <span className={clsx(styles.durationChip, 'tabular-nums')}>
+                            <span
+                              className={clsx(styles.durationChip, 'tabular-nums')}
+                              style={
+                                !isClosedStatus && ageDays >= 3
+                                  ? {
+                                      color: 'var(--color-danger-text, var(--color-danger))',
+                                      fontWeight: 700,
+                                    }
+                                  : undefined
+                              }
+                            >
                               <Clock size={11} aria-hidden="true" />
-                              {getTicketDuration(ticket.created_at)}
+                              {!isClosedStatus && ageDays >= 1
+                                ? locale === 'th'
+                                  ? `ค้าง ${ageDays} วัน`
+                                  : `${ageDays}d open`
+                                : getTicketDuration(ticket.created_at)}
                             </span>
                           </div>
                         )}
 
                         <div className={styles.cardOrg}>{hospitalName}</div>
                         <h3 className={styles.cardSubject}>{ticket.subject}</h3>
+
+                        {(workgroup.id !== 'uncategorized' || ticket.impact_description) && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
+                            {workgroup.id !== 'uncategorized' && (
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 600,
+                                  color: 'var(--color-text-muted)',
+                                  background: 'var(--color-canvas)',
+                                  border: '1px solid var(--color-border)',
+                                  borderRadius: '6px',
+                                  padding: '2px 6px',
+                                  width: 'fit-content',
+                                }}
+                              >
+                                {locale === 'th' ? workgroup.labelTh : workgroup.labelEn}
+                              </span>
+                            )}
+                            {ticket.impact_description && (
+                              <div
+                                style={{
+                                  fontSize: '11px',
+                                  lineHeight: 1.35,
+                                  color: 'var(--color-danger-text, var(--color-danger))',
+                                  background: 'color-mix(in srgb, var(--color-danger) 8%, transparent)',
+                                  borderLeft: '2px solid var(--color-danger)',
+                                  padding: '3px 6px',
+                                  borderRadius: '4px',
+                                }}
+                              >
+                                <strong>{locale === 'th' ? 'ผลกระทบ: ' : 'Impact: '}</strong>
+                                {ticket.impact_description}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         <div className={styles.cardFooter}>
                           <div className={styles.cardEntities}>

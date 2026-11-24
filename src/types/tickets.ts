@@ -44,7 +44,12 @@ export interface TicketWorkspaceTicket {
   subject: string | null;
   status: string | null;
   priority: string | null;
+  impact_level?: 'major' | 'minor' | null;
+  impact_description?: string | null;
+  workgroup_category?: string | null;
   created_at: string | null;
+  updated_at?: string | null;
+  resolved_at?: string | null;
   description?: string | null;
   module?: string | null;
   issue_type?: string | null;

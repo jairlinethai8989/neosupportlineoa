@@ -16,11 +16,17 @@ import {
   X,
 } from 'lucide-react';
 import { clsx } from 'clsx';
-import { Badge, Button, Card, CardBody, PageHeader, Select, Textarea } from '@/components/ui';
+import { Badge, Button, Card, CardBody, Input, PageHeader, Select, Textarea } from '@/components/ui';
 import { useAppContext } from '@/contexts/AppContext';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { getStaffMessage, translateTicketPriority } from '@/lib/i18n/staff';
 import { supabase } from '@/lib/supabase';
+import {
+  isMissingTriageColumnError,
+  WORKGROUP_CATEGORIES,
+  type TicketImpactLevel,
+  type TicketWorkgroupCategory,
+} from '@/lib/tickets/triage';
 import { compressImage } from '@/lib/utils/imageCompression';
 import { calculateSlaDeadline } from '@/lib/utils/slaUtils';
 import styles from '../tickets-workspace.module.css';
@@ -40,6 +46,10 @@ export default function CreateInternalTicketPage() {
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState('Medium');
+  const [impactLevel, setImpactLevel] = useState<TicketImpactLevel>('minor');
+  const [workgroupCategory, setWorkgroupCategory] =
+    useState<TicketWorkgroupCategory>('uncategorized');
+  const [impactDescription, setImpactDescription] = useState('');
   const [attachments, setAttachments] = useState<any[]>([]);
   const [subjectTypes, setSubjectTypes] = useState<string[]>([]);
 
@@ -256,16 +266,33 @@ export default function CreateInternalTicketPage() {
         assigned_agent_id: staffProfile?.id,
         source: 'Internal',
         sla_due_at: slaDueAt,
+        impact_level: impactLevel,
+        workgroup_category: workgroupCategory,
+        impact_description: impactDescription.trim() || null,
       };
       if (selectedProjectId) {
         ticketPayload.project_id = selectedProjectId;
       }
 
-      const { data: newTicket, error: ticketError } = await supabase
+      let insertResult = await supabase
         .from('tickets')
         .insert([ticketPayload])
         .select()
         .single();
+
+      if (insertResult.error && isMissingTriageColumnError(insertResult.error)) {
+        const legacyPayload = { ...ticketPayload };
+        delete legacyPayload.impact_level;
+        delete legacyPayload.workgroup_category;
+        delete legacyPayload.impact_description;
+        insertResult = await supabase
+          .from('tickets')
+          .insert([legacyPayload])
+          .select()
+          .single();
+      }
+
+      const { data: newTicket, error: ticketError } = insertResult;
 
       if (ticketError) throw new Error(`สร้างใบงานไม่สำเร็จ: ${ticketError.message}`);
 
@@ -571,6 +598,109 @@ export default function CreateInternalTicketPage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
+
+            {/* Clinical Triage Fields */}
+            <div className={styles.dropdownWrap}>
+              <span className={styles.fieldLabel}>
+                {locale === 'th' ? 'ระดับผลกระทบหน้างาน (Clinical Triage)' : 'Operational Impact Level'}
+              </span>
+              <div
+                style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}
+                role="radiogroup"
+                aria-label="Operational impact level"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={impactLevel === 'major'}
+                  onClick={() => {
+                    setImpactLevel('major');
+                    if (priority === 'Low' || priority === 'Medium') {
+                      setPriority('High');
+                    }
+                  }}
+                  style={{
+                    textAlign: 'left',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border:
+                      impactLevel === 'major'
+                        ? '1.5px solid var(--color-danger)'
+                        : '1px solid var(--color-border)',
+                    background:
+                      impactLevel === 'major'
+                        ? 'color-mix(in srgb, var(--color-danger) 10%, var(--color-surface))'
+                        : 'var(--color-surface)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '3px',
+                  }}
+                >
+                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--color-danger-text, var(--color-danger))' }}>
+                    {locale === 'th' ? 'เรื่องหลัก (กระทบบริการ/ผู้ป่วย)' : 'Major (Clinical / Blocking)'}
+                  </span>
+                  <span style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                    {locale === 'th' ? 'ระบบหยุดชะงัก ส่งข้อมูลไม่ได้' : 'Workflow blocked or patient-impacting'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={impactLevel === 'minor'}
+                  onClick={() => setImpactLevel('minor')}
+                  style={{
+                    textAlign: 'left',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border:
+                      impactLevel === 'minor'
+                        ? '1.5px solid var(--color-warning)'
+                        : '1px solid var(--color-border)',
+                    background:
+                      impactLevel === 'minor'
+                        ? 'color-mix(in srgb, var(--color-warning) 12%, var(--color-surface))'
+                        : 'var(--color-surface)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '3px',
+                  }}
+                >
+                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--color-warning-text, var(--color-warning))' }}>
+                    {locale === 'th' ? 'เรื่องรอง (ทั่วไป / ปรับปรุง)' : 'Minor (General / Enhancement)'}
+                  </span>
+                  <span style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                    {locale === 'th' ? 'ใช้งานต่อได้ ตั้งค่า รายงาน อบรม' : 'Workaround exists, reports, config'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+              <Select
+                label={locale === 'th' ? 'หมวดหมู่กลุ่มงาน (HIS Workgroup)' : 'Workgroup Category'}
+                value={workgroupCategory}
+                onChange={(e) => setWorkgroupCategory(e.target.value as TicketWorkgroupCategory)}
+              >
+                {WORKGROUP_CATEGORIES.map((wg) => (
+                  <option key={wg.id} value={wg.id}>
+                    {locale === 'th' ? wg.labelTh : wg.labelEn}
+                  </option>
+                ))}
+              </Select>
+
+              <Input
+                label={locale === 'th' ? 'ผลกระทบหน้างาน (ถ้ามี)' : 'Operational Impact Note'}
+                placeholder={
+                  locale === 'th'
+                    ? 'เช่น ออกใบนัดไม่ได้ / พิมพ์ใบเสร็จค้าง'
+                    : 'e.g., Cannot print receipts at OPD'
+                }
+                value={impactDescription}
+                onChange={(e) => setImpactDescription(e.target.value)}
+              />
+            </div>
 
             <div className={styles.dropdownWrap}>
               <span className={styles.fieldLabel}>

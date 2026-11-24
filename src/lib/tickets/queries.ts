@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { isMissingTriageColumnError } from '@/lib/tickets/triage';
 import {
   normalizeTicketWorkspaceCompanySettings,
   normalizeTicketWorkspaceConversations,
@@ -21,7 +22,7 @@ export const ticketWorkspaceConversationSelect = `
   last_message_at
 `;
 
-export const ticketWorkspaceTicketSelect = `
+export const ticketWorkspaceTicketSelectLegacy = `
   id,
   ticket_no,
   customer_id,
@@ -37,7 +38,14 @@ export const ticketWorkspaceTicketSelect = `
   assigned_agent:profiles!assigned_agent_id (id, display_name:full_name, theme_color)
 `;
 
-export const ticketWorkspaceTicketDetailSelect = `
+export const ticketWorkspaceTicketSelect = `
+  ${ticketWorkspaceTicketSelectLegacy},
+  impact_level,
+  impact_description,
+  workgroup_category
+`;
+
+export const ticketWorkspaceTicketDetailSelectLegacy = `
   id,
   ticket_no,
   customer_id,
@@ -54,6 +62,15 @@ export const ticketWorkspaceTicketDetailSelect = `
   assigned_agent:profiles!assigned_agent_id (id, display_name:full_name, theme_color),
   department_data:departments!current_department_id (id, name)
 `;
+
+export const ticketWorkspaceTicketDetailSelect = `
+  ${ticketWorkspaceTicketDetailSelectLegacy},
+  impact_level,
+  impact_description,
+  workgroup_category
+`;
+
+let missingWorkspaceTriageCache = false;
 
 export const ticketWorkspaceProfileSelect = `
   id,
@@ -132,58 +149,72 @@ export async function listTicketWorkspaceTickets(input: {
   const fromOffset = (page - 1) * limit;
   const toOffset = page * limit - 1;
 
-  let query = supabase
-    .from('tickets')
-    .select(ticketWorkspaceTicketSelect);
+  const buildTicketsQuery = (selectClause: string) => {
+    let query = supabase.from('tickets').select(selectClause);
 
-  if (input.projectIds && input.projectIds.length > 0) {
-    query = query.in('project_id', input.projectIds);
-  }
-
-  // Apply Search
-  if (input.searchTerm && input.searchTerm.trim() !== '') {
-    const term = input.searchTerm.trim();
-    let searchFilter = `subject.ilike.%${term}%,description.ilike.%${term}%`;
-    if (/^\d+$/.test(term)) {
-      searchFilter += `,ticket_no.eq.${term}`;
-    } else {
-      searchFilter += `,ticket_no.ilike.%${term}%`;
+    if (input.projectIds && input.projectIds.length > 0) {
+      query = query.in('project_id', input.projectIds);
     }
-    query = query.or(searchFilter);
+
+    // Apply Search
+    if (input.searchTerm && input.searchTerm.trim() !== '') {
+      const term = input.searchTerm.trim();
+      let searchFilter = `subject.ilike.%${term}%,description.ilike.%${term}%`;
+      if (/^\d+$/.test(term)) {
+        searchFilter += `,ticket_no.eq.${term}`;
+      } else {
+        searchFilter += `,ticket_no.ilike.%${term}%`;
+      }
+      query = query.or(searchFilter);
+    }
+
+    // Apply Date Filter & Persistent statuses
+    if (input.fromIso && input.toIso) {
+      const persistentStatuses = 'New,Assigned,In Progress,Escalated,Fix Completed,Pending';
+      const filter = `and(created_at.gte.${input.fromIso},created_at.lte.${input.toIso}),status.in.(${persistentStatuses})`;
+      query = query.or(filter);
+    } else if (input.fromIso) {
+      query = query.gte('created_at', input.fromIso);
+    } else if (input.toIso) {
+      query = query.lte('created_at', input.toIso);
+    }
+
+    // Apply Sorting
+    if (input.sortKey) {
+      let sortColumn = input.sortKey;
+      if (input.sortKey === 'organization') sortColumn = 'organization_id';
+      else if (input.sortKey === 'customer') sortColumn = 'customer_id';
+      else if (input.sortKey === 'agent') sortColumn = 'assigned_agent_id';
+
+      query = query.order(sortColumn, { ascending: input.sortDirection === 'asc' });
+    } else {
+      query = query.order('created_at', { ascending: false });
+    }
+
+    // Order by ID as secondary to ensure stable sorting
+    query = query.order('id', { ascending: false });
+
+    // Apply Offset Pagination
+    return query.range(fromOffset, toOffset);
+  };
+
+  const selectClause = missingWorkspaceTriageCache
+    ? ticketWorkspaceTicketSelectLegacy
+    : ticketWorkspaceTicketSelect;
+  const primary = await buildTicketsQuery(selectClause);
+
+  if (!primary.error) {
+    return normalizeTicketWorkspaceTickets(primary.data || []);
   }
 
-  // Apply Date Filter & Persistent statuses
-  if (input.fromIso && input.toIso) {
-    const persistentStatuses = 'New,Assigned,In Progress,Escalated,Fix Completed,Pending';
-    const filter = `and(created_at.gte.${input.fromIso},created_at.lte.${input.toIso}),status.in.(${persistentStatuses})`;
-    query = query.or(filter);
-  } else if (input.fromIso) {
-    query = query.gte('created_at', input.fromIso);
-  } else if (input.toIso) {
-    query = query.lte('created_at', input.toIso);
+  if (!missingWorkspaceTriageCache && isMissingTriageColumnError(primary.error)) {
+    missingWorkspaceTriageCache = true;
+    const legacy = await buildTicketsQuery(ticketWorkspaceTicketSelectLegacy);
+    if (legacy.error) throw legacy.error;
+    return normalizeTicketWorkspaceTickets(legacy.data || []);
   }
 
-  // Apply Sorting
-  if (input.sortKey) {
-    let sortColumn = input.sortKey;
-    if (input.sortKey === 'organization') sortColumn = 'organization_id';
-    else if (input.sortKey === 'customer') sortColumn = 'customer_id';
-    else if (input.sortKey === 'agent') sortColumn = 'assigned_agent_id';
-
-    query = query.order(sortColumn, { ascending: input.sortDirection === 'asc' });
-  } else {
-    query = query.order('created_at', { ascending: false });
-  }
-
-  // Order by ID as secondary to ensure stable sorting
-  query = query.order('id', { ascending: false });
-
-  // Apply Offset Pagination
-  query = query.range(fromOffset, toOffset);
-
-  const { data, error } = await query;
-  if (error) throw error;
-  return normalizeTicketWorkspaceTickets(data || []);
+  throw primary.error;
 }
 
 export async function getTicketWorkspaceCompanySettings(): Promise<TicketWorkspaceCompanySettings> {
@@ -245,14 +276,31 @@ export async function getTicketWorkspaceConversationById(
 export async function getTicketWorkspaceTicketById(
   ticketId: string
 ): Promise<TicketWorkspaceTicket | null> {
-  const { data, error } = await supabase
+  const selectClause = missingWorkspaceTriageCache
+    ? ticketWorkspaceTicketDetailSelectLegacy
+    : ticketWorkspaceTicketDetailSelect;
+  const primary = await supabase
     .from('tickets')
-    .select(ticketWorkspaceTicketDetailSelect)
+    .select(selectClause)
     .eq('id', ticketId)
     .single();
 
-  if (error) throw error;
-  return normalizeTicketWorkspaceTicket(data);
+  if (!primary.error) {
+    return normalizeTicketWorkspaceTicket(primary.data);
+  }
+
+  if (!missingWorkspaceTriageCache && isMissingTriageColumnError(primary.error)) {
+    missingWorkspaceTriageCache = true;
+    const legacy = await supabase
+      .from('tickets')
+      .select(ticketWorkspaceTicketDetailSelectLegacy)
+      .eq('id', ticketId)
+      .single();
+    if (legacy.error) throw legacy.error;
+    return normalizeTicketWorkspaceTicket(legacy.data);
+  }
+
+  throw primary.error;
 }
 
 export async function getTicketWorkspaceUser() {

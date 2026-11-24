@@ -7,20 +7,32 @@ import {
   AlertTriangle,
   CheckCircle,
   CheckCircle2,
+  Clock,
   Copy,
   History,
   Hourglass,
   Info,
   Layout,
+  SlidersHorizontal,
   User,
   X,
 } from 'lucide-react';
 import { clsx } from 'clsx';
-import { Badge, Button, EmptyState, Modal, Select, Skeleton, Textarea } from '@/components/ui';
+import { updateTicketTriageAction } from '@/app/actions/ticketActions';
+import { Badge, Button, EmptyState, Input, Modal, Select, Skeleton, Textarea } from '@/components/ui';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { translateTicketPriority } from '@/lib/i18n/staff';
 import { ticketService } from '@/lib/services/ticketService';
 import { supabase } from '@/lib/supabase';
+import {
+  getTicketAgeDays,
+  getWorkgroupMeta,
+  normalizeImpactLevel,
+  normalizeWorkgroupCategory,
+  WORKGROUP_CATEGORIES,
+  type TicketImpactLevel,
+  type TicketWorkgroupCategory,
+} from '@/lib/tickets/triage';
 import type { InboxAgent, InboxConversation, InboxTicket, InboxViewMode } from '@/types/inbox';
 import styles from './inbox.module.css';
 
@@ -89,6 +101,11 @@ export const TicketSidebar: React.FC<TicketSidebarProps> = React.memo(function T
   const [showPendingConfirm, setShowPendingConfirm] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [showRejectFixModal, setShowRejectFixModal] = useState(false);
+  const [showTriageModal, setShowTriageModal] = useState(false);
+  const [triageImpactLevel, setTriageImpactLevel] = useState<TicketImpactLevel>('minor');
+  const [triageWorkgroup, setTriageWorkgroup] =
+    useState<TicketWorkgroupCategory>('uncategorized');
+  const [triageImpactDesc, setTriageImpactDesc] = useState('');
   const [staffOptions, setStaffOptions] = useState<Array<{ id: string; full_name: string }>>([]);
   const [transferTargetId, setTransferTargetId] = useState('');
   const [transferNote, setTransferNote] = useState('');
@@ -148,6 +165,20 @@ export const TicketSidebar: React.FC<TicketSidebarProps> = React.memo(function T
     (activeHandoff?.token ? `${window.location.origin}/escalate/${activeHandoff.token}` : null);
 
   const slaInfo = getSlaProgress(currentTicket?.sla_due_at, currentTicket?.created_at);
+  const currentImpactLevel = normalizeImpactLevel(currentTicket?.impact_level);
+  const currentWorkgroup = getWorkgroupMeta(
+    normalizeWorkgroupCategory(currentTicket?.workgroup_category)
+  );
+  const ticketAgeDays = currentTicket?.created_at
+    ? (getTicketAgeDays(currentTicket.created_at, isResolved ? currentTicket.resolved_at : null) ?? 0)
+    : 0;
+
+  const openTriageModal = () => {
+    setTriageImpactLevel(normalizeImpactLevel(currentTicket?.impact_level));
+    setTriageWorkgroup(normalizeWorkgroupCategory(currentTicket?.workgroup_category));
+    setTriageImpactDesc(currentTicket?.impact_description || '');
+    setShowTriageModal(true);
+  };
 
   const handleCopyLink = (link: string) => {
     navigator.clipboard.writeText(link);
@@ -300,6 +331,78 @@ export const TicketSidebar: React.FC<TicketSidebarProps> = React.memo(function T
             </div>
 
             <p className={styles.ticketSubject}>{currentTicket.subject}</p>
+
+            {/* Clinical Triage Summary */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                <Badge size="sm" variant={currentImpactLevel === 'major' ? 'danger' : 'warning'}>
+                  {currentImpactLevel === 'major'
+                    ? locale === 'th'
+                      ? 'เรื่องหลัก'
+                      : 'Major'
+                    : locale === 'th'
+                      ? 'เรื่องรอง'
+                      : 'Minor'}
+                </Badge>
+                <Badge size="sm" variant="neutral">
+                  {locale === 'th' ? currentWorkgroup.labelTh : currentWorkgroup.labelEn}
+                </Badge>
+                {currentTicket.created_at && (
+                  <span
+                    className="tabular-nums"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                      fontSize: '11px',
+                      fontWeight: !isResolved && ticketAgeDays >= 3 ? 700 : 500,
+                      color:
+                        !isResolved && ticketAgeDays >= 3
+                          ? 'var(--color-danger-text, var(--color-danger))'
+                          : 'var(--color-text-muted)',
+                    }}
+                  >
+                    <Clock size={11} aria-hidden="true" />
+                    {isResolved
+                      ? locale === 'th'
+                        ? `ใช้เวลา ${ticketAgeDays} วัน`
+                        : `${ticketAgeDays}d`
+                      : locale === 'th'
+                        ? `ค้าง ${ticketAgeDays} วัน`
+                        : `${ticketAgeDays}d open`}
+                  </span>
+                )}
+              </div>
+
+              {currentTicket.impact_description && (
+                <div
+                  style={{
+                    fontSize: '11px',
+                    lineHeight: 1.4,
+                    color: 'var(--color-danger-text, var(--color-danger))',
+                    background: 'color-mix(in srgb, var(--color-danger) 8%, transparent)',
+                    borderLeft: '2px solid var(--color-danger)',
+                    padding: '4px 8px',
+                    borderRadius: '4px',
+                  }}
+                >
+                  <strong>{locale === 'th' ? 'ผลกระทบหน้างาน: ' : 'Impact: '}</strong>
+                  {currentTicket.impact_description}
+                </div>
+              )}
+
+              {(isOwner || isAdmin || agent?.id) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={openTriageModal}
+                  leftIcon={<SlidersHorizontal size={13} aria-hidden="true" />}
+                  style={{ justifyContent: 'flex-start', paddingLeft: '6px', marginTop: '2px' }}
+                >
+                  {locale === 'th' ? 'จัดหมวดหมู่ / ผลกระทบ (Triage)' : 'Edit Triage & Workgroup'}
+                </Button>
+              )}
+            </div>
 
             {slaInfo && !isResolved && (
               <div className={styles.slaBlock}>
@@ -770,6 +873,145 @@ export const TicketSidebar: React.FC<TicketSidebarProps> = React.memo(function T
               : 'Describe what still needs fixing...'
           }
         />
+      </Modal>
+      {/* Triage & Workgroup Modal */}
+      <Modal
+        isOpen={showTriageModal}
+        onClose={() => setShowTriageModal(false)}
+        size="sm"
+        title={locale === 'th' ? 'จัดหมวดหมู่และผลกระทบหน้างาน' : 'Clinical Triage & Workgroup'}
+        description={
+          locale === 'th'
+            ? 'กำหนดระดับเรื่องหลัก/เรื่องรอง และกลุ่มงาน เพื่อให้บอร์ดติดตามโรงพยาบาลแสดงผลแม่นยำ'
+            : 'Classify operational impact and HIS workgroup for the Hospital Portal.'
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setShowTriageModal(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              loading={isProcessing}
+              disabled={isProcessing}
+              onClick={async () => {
+                if (!currentTicket?.id) return;
+                setIsProcessing(true);
+                try {
+                  await updateTicketTriageAction({
+                    ticketId: currentTicket.id,
+                    impactLevel: triageImpactLevel,
+                    workgroupCategory: triageWorkgroup,
+                    impactDescription: triageImpactDesc.trim() || null,
+                  });
+                  if (onTicketUpdated) {
+                    onTicketUpdated({
+                      ...currentTicket,
+                      impact_level: triageImpactLevel,
+                      workgroup_category: triageWorkgroup,
+                      impact_description: triageImpactDesc.trim() || null,
+                    });
+                  }
+                  setShowTriageModal(false);
+                } catch (err: unknown) {
+                  onWarn(
+                    t('common.messages.error'),
+                    err instanceof Error ? err.message : 'Failed to update triage'
+                  );
+                } finally {
+                  setIsProcessing(false);
+                }
+              }}
+            >
+              {locale === 'th' ? 'บันทึกข้อมูล' : 'Save Triage'}
+            </Button>
+          </>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div>
+            <label
+              style={{
+                display: 'block',
+                fontSize: 'var(--text-xs)',
+                fontWeight: 600,
+                marginBottom: '6px',
+                color: 'var(--color-text)',
+              }}
+            >
+              {locale === 'th' ? 'ระดับความสำคัญหน้างาน' : 'Impact Level'}
+            </label>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setTriageImpactLevel('major')}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  border:
+                    triageImpactLevel === 'major'
+                      ? '1.5px solid var(--color-danger)'
+                      : '1px solid var(--color-border)',
+                  background:
+                    triageImpactLevel === 'major'
+                      ? 'color-mix(in srgb, var(--color-danger) 10%, var(--color-surface))'
+                      : 'var(--color-surface)',
+                  color: 'var(--color-danger-text, var(--color-danger))',
+                  fontWeight: 700,
+                  fontSize: 'var(--text-xs)',
+                  cursor: 'pointer',
+                }}
+              >
+                {locale === 'th' ? 'เรื่องหลัก (Major)' : 'Major'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTriageImpactLevel('minor')}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  border:
+                    triageImpactLevel === 'minor'
+                      ? '1.5px solid var(--color-warning)'
+                      : '1px solid var(--color-border)',
+                  background:
+                    triageImpactLevel === 'minor'
+                      ? 'color-mix(in srgb, var(--color-warning) 12%, var(--color-surface))'
+                      : 'var(--color-surface)',
+                  color: 'var(--color-warning-text, var(--color-warning))',
+                  fontWeight: 700,
+                  fontSize: 'var(--text-xs)',
+                  cursor: 'pointer',
+                }}
+              >
+                {locale === 'th' ? 'เรื่องรอง (Minor)' : 'Minor'}
+              </button>
+            </div>
+          </div>
+
+          <Select
+            label={locale === 'th' ? 'หมวดหมู่กลุ่มงาน (HIS Workgroup)' : 'Workgroup Category'}
+            value={triageWorkgroup}
+            onChange={(e) => setTriageWorkgroup(e.target.value as TicketWorkgroupCategory)}
+          >
+            {WORKGROUP_CATEGORIES.map((wg) => (
+              <option key={wg.id} value={wg.id}>
+                {locale === 'th' ? wg.labelTh : wg.labelEn}
+              </option>
+            ))}
+          </Select>
+
+          <Input
+            label={locale === 'th' ? 'ผลกระทบหน้างาน (สั้นกระชับ)' : 'Operational Impact Note'}
+            value={triageImpactDesc}
+            onChange={(e) => setTriageImpactDesc(e.target.value)}
+            placeholder={
+              locale === 'th'
+                ? 'เช่น ออกใบนัดไม่ได้ / กระทบงานเบิกจ่าย...'
+                : 'e.g., Cannot print OPD queue slips'
+            }
+          />
+        </div>
       </Modal>
     </aside>
   );

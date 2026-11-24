@@ -9,6 +9,11 @@ import { calculateSlaDeadline } from '@/lib/utils/slaUtils';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import { resolveProjectById, resolveProjectBySlug } from '@/lib/projects/projectResolver';
+import {
+  isMissingTriageColumnError,
+  normalizeImpactLevel,
+  normalizeWorkgroupCategory,
+} from '@/lib/tickets/triage';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const APP_BASE_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app').replace(/\/$/, '');
@@ -27,9 +32,15 @@ export async function createPortalTicketAction(input: {
   subject: string;
   description: string;
   attachmentUrl?: string | null;
+  impactLevel?: 'major' | 'minor' | null;
+  impactDescription?: string | null;
+  workgroupCategory?: string | null;
 }) {
   const subject = input.subject?.trim();
   const description = input.description?.trim();
+  const impactLevel = normalizeImpactLevel(input.impactLevel);
+  const impactDescription = input.impactDescription?.trim() || null;
+  const workgroupCategory = normalizeWorkgroupCategory(input.workgroupCategory);
   if (!subject) throw new Error('กรุณาเลือกหัวข้อปัญหา');
   if (!description) throw new Error('กรุณาระบุรายละเอียดเพิ่มเติม');
 
@@ -76,12 +87,14 @@ export async function createPortalTicketAction(input: {
   const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
   const ticketNo = `${hospitalAbbr}-${dateStr}-${randomSuffix}`;
 
+  const resolvedPriority = impactLevel === 'major' ? 'High' : 'Medium';
+
   let slaDueAt: string | null = null;
   try {
     let slaQuery = supabaseAdmin
       .from('sla_rules')
       .select('response_time_minutes, resolution_time_minutes, project_id')
-      .eq('priority', 'Medium');
+      .eq('priority', resolvedPriority);
 
     if (effectiveProjectId) {
       slaQuery = slaQuery.or(`project_id.is.null,project_id.eq.${effectiveProjectId}`);
@@ -99,7 +112,7 @@ export async function createPortalTicketAction(input: {
     console.warn('Portal create SLA calculation skipped:', slaErr);
   }
 
-  const ticketInsertPayload: Record<string, unknown> = {
+  const baseTicketPayload: Record<string, unknown> = {
     ticket_no: ticketNo,
     customer_id: customer.id,
     organization_id: customer.organization_id,
@@ -107,19 +120,36 @@ export async function createPortalTicketAction(input: {
     subject,
     description,
     status: 'New',
-    priority: 'Medium',
+    priority: resolvedPriority,
     created_at: now.toISOString(),
     sla_due_at: slaDueAt,
   };
   if (effectiveProjectId) {
-    ticketInsertPayload.project_id = effectiveProjectId;
+    baseTicketPayload.project_id = effectiveProjectId;
   }
 
-  const { data: createdTicket, error: ticketError } = await supabaseAdmin
+  const enrichedTicketPayload: Record<string, unknown> = {
+    ...baseTicketPayload,
+    impact_level: impactLevel,
+    impact_description: impactDescription,
+    workgroup_category: workgroupCategory,
+  };
+
+  let { data: createdTicket, error: ticketError } = await supabaseAdmin
     .from('tickets')
-    .insert([ticketInsertPayload])
+    .insert([enrichedTicketPayload])
     .select()
     .single();
+
+  if (ticketError && isMissingTriageColumnError(ticketError)) {
+    const fallbackRes = await supabaseAdmin
+      .from('tickets')
+      .insert([baseTicketPayload])
+      .select()
+      .single();
+    createdTicket = fallbackRes.data;
+    ticketError = fallbackRes.error;
+  }
 
   if (ticketError || !createdTicket) {
     throw new Error(`Ticket Creation Failed: ${ticketError?.message || 'Unknown error'}`);
@@ -173,11 +203,13 @@ export async function createPortalTicketAction(input: {
 
   const preview = description.length > 140 ? `${description.slice(0, 140)}...` : description;
   const projectLabel = project?.name ? `[${project.name}] ` : '';
+  const impactTag = impactLevel === 'major' ? '🔴 [เรื่องหลัก - กระทบผู้ป่วย] ' : '';
   void notifyStaffGroupIfConfigured(
-    `🆕 ${projectLabel}ใบงานใหม่ #${ticketNo}\n` +
+    `🆕 ${impactTag}${projectLabel}ใบงานใหม่ #${ticketNo}\n` +
     `หน่วยงาน: ${orgName}\n` +
     `ผู้แจ้ง: ${customer.display_name || 'ลูกค้า'}\n` +
     `หัวข้อ: ${subject}\n` +
+    (impactDescription ? `ผลกระทบ: ${impactDescription}\n` : '') +
     `รายละเอียด: ${preview}\n` +
     `เปิดดู: ${APP_BASE_URL}/tickets/${createdTicket.id}`,
     effectiveProjectId

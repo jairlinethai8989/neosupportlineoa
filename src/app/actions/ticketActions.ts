@@ -533,3 +533,51 @@ export async function reviewFixCompletedAction(
   invalidateAllPreviewCaches();
   return updated;
 }
+
+export async function updateTicketTriageAction(input: {
+  ticketId: string;
+  impactLevel: 'major' | 'minor';
+  workgroupCategory: string;
+  impactDescription?: string | null;
+}) {
+  const user = await getSessionUser();
+  await verifyAgentRole(user.id);
+
+  const impactLevel = input.impactLevel === 'major' ? 'major' : 'minor';
+  const workgroupCategory = input.workgroupCategory?.trim() || 'uncategorized';
+  const impactDescription = input.impactDescription?.trim() || null;
+
+  const { data, error } = await supabaseAdmin
+    .from('tickets')
+    .update({
+      impact_level: impactLevel,
+      workgroup_category: workgroupCategory,
+      impact_description: impactDescription,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', input.ticketId)
+    .select('id, impact_level, workgroup_category, impact_description')
+    .single();
+
+  if (error) {
+    if (error.code === '42703' || error.code === 'PGRST204') {
+      throw new Error(
+        'ฐานข้อมูลยังไม่ได้รันสคริปต์ SQL Migration (supabase/hospital_portal_phase1_v2.2.sql)'
+      );
+    }
+    throw new Error(error.message);
+  }
+
+  await supabaseAdmin.from('ticket_logs').insert([
+    {
+      ticket_id: input.ticketId,
+      action_type: 'triage_update',
+      performer_id: user.id,
+      note: `Updated triage: ${impactLevel === 'major' ? 'เรื่องหลัก' : 'เรื่องรอง'} · ${workgroupCategory}`,
+    },
+  ]);
+
+  invalidateAllLiveCaches();
+  invalidateAllPreviewCaches();
+  return data;
+}

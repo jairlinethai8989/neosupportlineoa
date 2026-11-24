@@ -16,6 +16,11 @@ import {
 } from 'lucide-react';
 import { compressImage } from '@/lib/utils/imageCompression';
 import { createPortalTicketAction, getPortalBootstrapAction } from '@/app/actions/portalActions';
+import {
+  WORKGROUP_CATEGORIES,
+  type TicketImpactLevel,
+  type TicketWorkgroupCategory,
+} from '@/lib/tickets/triage';
 import styles from '../portal.module.css';
 
 const ChatAttachmentModal = React.lazy(() => import('@/components/chat/ChatAttachmentModal'));
@@ -32,6 +37,10 @@ export default function CreateTicketPage() {
 
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
+  const [impactLevel, setImpactLevel] = useState<TicketImpactLevel>('minor');
+  const [impactDescription, setImpactDescription] = useState('');
+  const [workgroupCategory, setWorkgroupCategory] =
+    useState<TicketWorkgroupCategory>('uncategorized');
   const [subjectTypes, setSubjectTypes] = useState<string[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [isAttachOpen, setIsAttachOpen] = useState(false);
@@ -135,6 +144,9 @@ export default function CreateTicketPage() {
         subject: subject.trim(),
         description: description.trim(),
         attachmentUrl,
+        impactLevel,
+        impactDescription: impactDescription.trim() || null,
+        workgroupCategory,
       });
 
       router.replace(`/portal/tickets/${createdTicket.id}${projectQuery}`);
@@ -204,6 +216,64 @@ export default function CreateTicketPage() {
               ))}
             </select>
           </div>
+
+          <div className={styles.field} style={{ marginTop: '14px' }}>
+            <span className={styles.label}>ระดับความเร่งด่วน / ผลกระทบ</span>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }} role="radiogroup" aria-label="ระดับผลกระทบ">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={impactLevel === 'major'}
+                onClick={() => setImpactLevel('major')}
+                style={{
+                  textAlign: 'left',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  border: impactLevel === 'major' ? '2px solid #dc2626' : '1px solid var(--color-border, #d0d7de)',
+                  background: impactLevel === 'major' ? 'rgba(220, 38, 38, 0.1)' : 'transparent',
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ fontWeight: 700, fontSize: '13px', color: '#dc2626' }}>🔴 เรื่องหลัก (ทำก่อน)</div>
+                <div style={{ fontSize: '11px', opacity: 0.8, marginTop: '2px' }}>ส่งผลต่อผู้ป่วย / งานหยุดชะงัก</div>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={impactLevel === 'minor'}
+                onClick={() => setImpactLevel('minor')}
+                style={{
+                  textAlign: 'left',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  border: impactLevel === 'minor' ? '2px solid #0066ff' : '1px solid var(--color-border, #d0d7de)',
+                  background: impactLevel === 'minor' ? 'rgba(0, 102, 255, 0.08)' : 'transparent',
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ fontWeight: 700, fontSize: '13px', color: '#0066ff' }}>🔵 เรื่องรอง</div>
+                <div style={{ fontSize: '11px', opacity: 0.8, marginTop: '2px' }}>กระทบเจ้าหน้าที่ ระบบหลักยังใช้ได้</div>
+              </button>
+            </div>
+          </div>
+
+          <div className={styles.field} style={{ marginTop: '14px' }}>
+            <label htmlFor="ticket-workgroup" className={styles.label}>
+              หมวดหมู่กลุ่มงาน (ถ้าทราบ)
+            </label>
+            <select
+              id="ticket-workgroup"
+              value={workgroupCategory}
+              onChange={(e) => setWorkgroupCategory(e.target.value as TicketWorkgroupCategory)}
+              className={styles.select}
+            >
+              {WORKGROUP_CATEGORIES.map((wg) => (
+                <option key={wg.id} value={wg.id}>
+                  {wg.labelTh} — {wg.descriptionTh}
+                </option>
+              ))}
+            </select>
+          </div>
         </section>
 
         <section className={styles.card} aria-labelledby="step-detail-title">
@@ -214,6 +284,20 @@ export default function CreateTicketPage() {
             <h2 id="step-detail-title" className={styles.formStepTitle}>
               ระบุรายละเอียดของปัญหา
             </h2>
+          </div>
+
+          <div className={styles.field} style={{ marginBottom: '12px' }}>
+            <label htmlFor="ticket-impact-desc" className={styles.label}>
+              ผลกระทบหน้างาน (สั้นๆ เช่น กระทบผู้ป่วยหรือต้องทำงานซ้ำอย่างไร)
+            </label>
+            <input
+              id="ticket-impact-desc"
+              type="text"
+              value={impactDescription}
+              onChange={(e) => setImpactDescription(e.target.value)}
+              placeholder="เช่น เจ้าหน้าที่ต้องคีย์ข้อมูลซ้ำ หรือไม่สามารถพิมพ์ใบสั่งยาได้"
+              className={styles.select}
+            />
           </div>
 
           <div className={styles.field}>

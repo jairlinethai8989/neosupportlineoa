@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { isMissingTriageColumnError } from '@/lib/tickets/triage';
 import {
   normalizeInboxAgent,
   normalizeInboxConversation,
@@ -205,7 +206,7 @@ export const inboxMessageSelect = `
   created_at
 `;
 
-export const inboxTicketSelect = `
+export const inboxTicketSelectLegacy = `
   id,
   ticket_no,
   customer_id,
@@ -220,6 +221,15 @@ export const inboxTicketSelect = `
   issue_type,
   escalation_token
 `;
+
+export const inboxTicketSelect = `
+  ${inboxTicketSelectLegacy},
+  impact_level,
+  impact_description,
+  workgroup_category
+`;
+
+let missingInboxTicketTriageCache = false;
 
 export const inboxProfileSelect = `
   id,
@@ -712,14 +722,29 @@ export async function listInboxMessagesPage(input: {
 }
 
 export async function getInboxTicketById(ticketId: string): Promise<InboxTicket | null> {
-  const { data, error } = await supabase
+  const selectClause = missingInboxTicketTriageCache ? inboxTicketSelectLegacy : inboxTicketSelect;
+  const primary = await supabase
     .from('tickets')
-    .select(inboxTicketSelect)
+    .select(selectClause)
     .eq('id', ticketId)
     .single();
 
-  if (error) throw error;
-  return normalizeInboxTicket(data);
+  if (!primary.error) {
+    return normalizeInboxTicket(primary.data);
+  }
+
+  if (!missingInboxTicketTriageCache && isMissingTriageColumnError(primary.error)) {
+    missingInboxTicketTriageCache = true;
+    const legacy = await supabase
+      .from('tickets')
+      .select(inboxTicketSelectLegacy)
+      .eq('id', ticketId)
+      .single();
+    if (legacy.error) throw legacy.error;
+    return normalizeInboxTicket(legacy.data);
+  }
+
+  throw primary.error;
 }
 
 export async function getLatestInboxTicketForConversation(

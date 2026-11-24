@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   FileText,
   Layout,
+  Link2,
   Loader2,
   MessageSquare,
   Plus,
@@ -37,6 +38,7 @@ import {
   PageHeader,
   Select,
 } from '@/components/ui';
+import { HospitalPortalLinkModal } from '@/components/settings/HospitalPortalLinkModal';
 import styles from '../settings.module.css';
 
 type Tab =
@@ -97,6 +99,11 @@ export default function MasterSettingsPage() {
   const [editItemName, setEditItemName] = useState('');
   const [editItemAbbr, setEditItemAbbr] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [portalLinkOrg, setPortalLinkOrg] = useState<{
+    id: string;
+    name: string;
+    abbreviation?: string | null;
+  } | null>(null);
 
   useEffect(() => {
     setOrganizations(ctxOrganizations);
@@ -673,6 +680,23 @@ export default function MasterSettingsPage() {
                     </div>
 
                     <div className={styles.rowGap}>
+                      {activeTab === 'organizations' && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            setPortalLinkOrg({
+                              id: item.id,
+                              name: item.name,
+                              abbreviation: item.abbreviation,
+                            })
+                          }
+                          leftIcon={<Link2 size={14} aria-hidden="true" />}
+                        >
+                          ลิงก์บอร์ด รพ.
+                        </Button>
+                      )}
+
                       <Button
                         size="sm"
                         variant={item.is_active ? 'secondary' : 'ghost'}
@@ -734,6 +758,12 @@ export default function MasterSettingsPage() {
           </div>
         </Card>
       )}
+
+      <HospitalPortalLinkModal
+        organization={portalLinkOrg}
+        canEdit={canEdit}
+        onClose={() => setPortalLinkOrg(null)}
+      />
     </div>
   );
 }

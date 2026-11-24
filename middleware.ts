@@ -36,6 +36,7 @@ export async function middleware(request: MiddlewareRequest) {
     '/portal',
     '/survey',
     '/escalate',
+    '/hospital',
     '/line/imagemap-portal-menu',
     '/api/line/webhook', 
     '/api/cron',        // Allow daily summaries and other crons

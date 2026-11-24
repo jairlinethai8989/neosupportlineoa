@@ -1,6 +1,7 @@
 'use server';
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { maskSensitivePatientData } from '@/lib/security/pdpaMasker';
 import { notifyStaffGroupIfConfigured } from '@/lib/utils/lineNotifications';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
@@ -188,13 +189,34 @@ export async function verifyEscalationPin(ticketId: string, pin: string) {
       .eq('handoff_id', handoff.id)
       .order('created_at', { ascending: false });
 
+    const maskedMessages = (messages || []).map((msg) => ({
+      ...msg,
+      content: typeof msg.content === 'string' ? maskSensitivePatientData(msg.content) : msg.content,
+    }));
+
+    const maskedTicketRow = {
+      ...ticketRow,
+      subject:
+        typeof ticketRow.subject === 'string'
+          ? maskSensitivePatientData(ticketRow.subject)
+          : ticketRow.subject,
+      description:
+        typeof ticketRow.description === 'string'
+          ? maskSensitivePatientData(ticketRow.description)
+          : ticketRow.description,
+      resolution_summary:
+        typeof ticketRow.resolution_summary === 'string'
+          ? maskSensitivePatientData(ticketRow.resolution_summary)
+          : ticketRow.resolution_summary,
+    };
+
     return { 
       data: { 
-        ...ticketRow, 
+        ...maskedTicketRow, 
         customers: customer, 
         organizations: organization, 
         logs, 
-        messages, 
+        messages: maskedMessages, 
         handoff,
         verifications,
         reports

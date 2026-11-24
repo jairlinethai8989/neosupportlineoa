@@ -58,7 +58,12 @@ export interface InboxTicket {
   subject: string | null;
   description?: string | null;
   status: string | null;
+  updated_at?: string | null;
+  resolved_at?: string | null;
   priority?: string | null;
+  impact_level?: 'major' | 'minor' | null;
+  impact_description?: string | null;
+  workgroup_category?: string | null;
   sla_due_at?: string | null;
   created_at?: string | null;
   assigned_agent_id: string | null;

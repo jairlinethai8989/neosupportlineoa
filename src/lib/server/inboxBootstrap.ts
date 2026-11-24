@@ -3,8 +3,10 @@ import {
   enrichConversationsIfNeeded,
   inboxMessageSelect,
   inboxTicketSelect,
+  inboxTicketSelectLegacy,
   runConversationQueryWithAvatarFallback,
 } from '@/lib/inbox/queries';
+import { isMissingTriageColumnError } from '@/lib/tickets/triage';
 import {
   normalizeInboxConversation,
   normalizeInboxConversations,
@@ -179,11 +181,22 @@ export async function getInitialInboxBootstrap(input: {
         .order('created_at', { ascending: false })
         .limit(50),
       targetTicketId
-        ? supabaseAdmin
-            .from('tickets')
-            .select(inboxTicketSelect)
-            .eq('id', targetTicketId)
-            .maybeSingle()
+        ? (async () => {
+            const primaryTicket = await supabaseAdmin
+              .from('tickets')
+              .select(inboxTicketSelect)
+              .eq('id', targetTicketId)
+              .maybeSingle();
+            if (!primaryTicket.error) return primaryTicket;
+            if (isMissingTriageColumnError(primaryTicket.error)) {
+              return supabaseAdmin
+                .from('tickets')
+                .select(inboxTicketSelectLegacy)
+                .eq('id', targetTicketId)
+                .maybeSingle();
+            }
+            return primaryTicket;
+          })()
         : Promise.resolve({ data: null, error: null }),
     ]);
 
