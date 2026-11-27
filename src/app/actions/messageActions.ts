@@ -4,97 +4,54 @@ import { cookies } from 'next/headers';
 import { createServerClient } from '@supabase/ssr';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
-import { sendLineUserNotification } from '@/lib/utils/lineNotifications';
 import {
   broadcastPortalMessageUnsentServer,
   broadcastPortalNewMessageServer,
 } from '@/lib/portal/realtimeBroadcast';
 
-const APP_BASE_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app').replace(/\/$/, '');
-
-async function pushAgentReplyToLineInternal(
+/**
+ * Syncs an agent reply to the customer's LIFF Portal via Supabase Realtime Broadcast
+ * when the caller did not have an explicit ticketId.
+ *
+ * Outbound LINE pushMessage on routine chat replies is intentionally disabled to save
+ * LINE OA message quota — customers receive replies in real time (~150ms) inside LIFF Portal,
+ * while LINE push notifications are reserved for ticket resolution / CSAT (ticketActions.ts).
+ */
+async function syncAgentReplyToPortalInternal(
   conversationId: string,
   ticketId: string | null,
   content: string,
   messageType: string
 ) {
   try {
+    if (ticketId) {
+      // Callers with an explicit ticketId already broadcast directly to the portal channel.
+      return true;
+    }
+
     const { data: conversation } = await supabaseAdmin
       .from('conversations')
-      .select('customer_id, current_ticket_id, project_id, customers(line_user_id)')
+      .select('current_ticket_id')
       .eq('id', conversationId)
       .maybeSingle();
 
-    const customerRel = Array.isArray(conversation?.customers)
-      ? conversation?.customers[0]
-      : conversation?.customers;
-    const lineUserId = (customerRel as { line_user_id?: string | null } | null)?.line_user_id;
-    if (!lineUserId) return false;
+    const resolvedTicketId = conversation?.current_ticket_id || null;
+    if (!resolvedTicketId) return false;
 
-    const resolvedTicketId = ticketId || conversation?.current_ticket_id || null;
-    if (resolvedTicketId && !ticketId) {
-      // If inbox didn't pass ticketId explicitly, still broadcast a refresh signal to the resolved ticket channel
-      void broadcastPortalNewMessageServer(resolvedTicketId, {
-        id: `sync_${Date.now()}`,
-        ticket_id: resolvedTicketId,
-        conversation_id: conversationId,
-        sender_type: 'agent',
-        content: messageType === 'text' ? content : `[${messageType.toUpperCase()} Attachment]`,
-        media_path: messageType !== 'text' ? content : null,
-        message_type: messageType,
-        is_internal: false,
-        created_at: new Date().toISOString(),
-      });
-    }
-    const projectId = (conversation as { project_id?: string | null } | null)?.project_id || null;
-    let ticketNo: string | null = null;
-    let projectSlug: string | null = null;
-    if (resolvedTicketId) {
-      const { data: ticket } = await supabaseAdmin
-        .from('tickets')
-        .select('ticket_no, projects:project_id(slug, is_default)')
-        .eq('id', resolvedTicketId)
-        .maybeSingle();
-      ticketNo = ticket?.ticket_no || null;
-      const projRel = Array.isArray((ticket as Record<string, unknown> | null)?.projects)
-        ? ((ticket as Record<string, unknown>).projects as Array<{ slug?: string; is_default?: boolean }>)[0]
-        : ((ticket as Record<string, unknown> | null)?.projects as { slug?: string; is_default?: boolean } | null);
-      if (projRel && !projRel.is_default && projRel.slug) {
-        projectSlug = projRel.slug;
-      }
-    }
-
-    const portalQuery = projectSlug ? `?project=${encodeURIComponent(projectSlug)}` : '';
-    const portalLink = resolvedTicketId
-      ? `${APP_BASE_URL}/portal/tickets/${resolvedTicketId}${portalQuery}`
-      : `${APP_BASE_URL}/portal${portalQuery}`;
-    const ticketPrefix = ticketNo ? `[#${ticketNo}] ` : '';
-
-    if (messageType === 'image' && content.startsWith('https://')) {
-      return await sendLineUserNotification(lineUserId, [
-        {
-          type: 'image',
-          originalContentUrl: content,
-          previewImageUrl: content,
-        },
-        {
-          type: 'text',
-          text: `${ticketPrefix}เจ้าหน้าที่ส่งรูปภาพให้คุณ\nเปิดดูแชท: ${portalLink}`,
-        },
-      ], projectId);
-    }
-
-    const bodyText =
-      messageType === 'text'
-        ? content
-        : `ส่งไฟล์แนบ (${messageType}): ${content}`;
-
-    return await sendLineUserNotification(lineUserId, {
-      type: 'text',
-      text: `${ticketPrefix}เจ้าหน้าที่ตอบกลับ:\n${bodyText}\n\nดูรายละเอียดเพิ่มเติม: ${portalLink}`,
-    }, projectId);
+    void broadcastPortalNewMessageServer(resolvedTicketId, {
+      id: `sync_${Date.now()}`,
+      ticket_id: resolvedTicketId,
+      conversation_id: conversationId,
+      sender_type: 'agent',
+      content: messageType === 'text' ? content : `[${messageType.toUpperCase()} Attachment]`,
+      media_path: messageType !== 'text' ? content : null,
+      message_type: messageType,
+      is_internal: false,
+      created_at: new Date().toISOString(),
+    });
+    return true;
   } catch (err) {
-    console.error('[LinePush] Failed to push agent reply to LINE:', err);
+    console.error('[PortalSync] Failed to sync agent reply to portal:', err);
     return false;
   }
 }
@@ -107,7 +64,7 @@ export async function pushAgentReplyToLineAction(
 ) {
   const user = await getSessionUser();
   await verifyAgentRole(user.id);
-  return pushAgentReplyToLineInternal(conversationId, ticketId, content, messageType);
+  return syncAgentReplyToPortalInternal(conversationId, ticketId, content, messageType);
 }
 
 async function getSessionUser() {
@@ -178,7 +135,7 @@ export async function sendAgentMessageAction(
       last_message_at: new Date().toISOString()
     }).eq('id', conversationId);
 
-    void pushAgentReplyToLineInternal(conversationId, ticketId, content, messageType);
+    void syncAgentReplyToPortalInternal(conversationId, ticketId, content, messageType);
   }
 }
 

@@ -4,14 +4,11 @@ import { cookies } from 'next/headers';
 import { createServerClient } from '@supabase/ssr';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
-import { sendLineUserNotification } from '@/lib/utils/lineNotifications';
 import {
   broadcastPortalNewMessageServer,
   broadcastPortalTicketStatusServer,
 } from '@/lib/portal/realtimeBroadcast';
 import crypto from 'crypto';
-
-const APP_BASE_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app').replace(/\/$/, '');
 
 type TicketUpdatePayload = Record<string, string | null>;
 
@@ -321,7 +318,9 @@ export async function resolveTicketAction(
 
       // Only handle CSAT and Conversations if there is a customer linked
       if (ticket?.customer_id) {
-         // 1. Send CSAT Survey + LINE Push only when ticket is fully Resolved (not on Fix Completed awaiting QA)
+         // 1. Create CSAT Survey record when ticket is fully Resolved (not on Fix Completed awaiting QA).
+         // Outbound LINE push on ticket resolution is disabled to stay within LINE OA Free Plan quota;
+         // customers see the resolved status and CSAT prompt in real time inside the LIFF Portal.
          if (targetStatus === 'Resolved') {
            try {
              await supabaseAdmin.from('csat_surveys').upsert({
@@ -330,42 +329,6 @@ export async function resolveTicketAction(
              }, { onConflict: 'ticket_id' });
            } catch (csatErr) {
              console.error('[ResolveAction] Silent CSAT Error:', csatErr);
-           }
-
-           try {
-             const { data: customer } = await supabaseAdmin
-               .from('customers')
-               .select('line_user_id')
-               .eq('id', ticket.customer_id)
-               .maybeSingle();
-
-             if (customer?.line_user_id) {
-               let portalQuery = '';
-               if (ticket.project_id) {
-                 const { data: proj } = await supabaseAdmin
-                   .from('projects')
-                   .select('slug, is_default')
-                   .eq('id', ticket.project_id)
-                   .maybeSingle();
-                 if (proj && !proj.is_default && proj.slug) {
-                   portalQuery = `?project=${encodeURIComponent(proj.slug)}`;
-                 }
-               }
-               const surveyUrl = `${APP_BASE_URL}/survey/${ticketId}`;
-               const portalUrl = `${APP_BASE_URL}/portal/tickets/${ticketId}${portalQuery}`;
-               const ticketNoLabel = ticket.ticket_no ? `#${ticket.ticket_no}` : ticketId;
-               await sendLineUserNotification(customer.line_user_id, {
-                 type: 'text',
-                 text:
-                   `✅ งานหมายเลข ${ticketNoLabel} ได้รับการแก้ไขเรียบร้อยแล้ว\n` +
-                   `สรุปการแก้ไข: ${resolutionSummary || '-'}\n` +
-                   (module ? `ระบบที่เกี่ยวข้อง: ${module}\n` : '') +
-                   `\n⭐ กรุณาประเมินความพึงพอใจได้ที่:\n${surveyUrl}\n\n` +
-                   `ดูประวัติใบงาน: ${portalUrl}`,
-               }, ticket.project_id);
-             }
-           } catch (lineErr) {
-             console.error('[ResolveAction] Silent LINE Push Error:', lineErr);
            }
          }
 

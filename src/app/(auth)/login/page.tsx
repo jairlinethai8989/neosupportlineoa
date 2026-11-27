@@ -223,7 +223,7 @@ export default function LoginPage() {
                 color: 'var(--color-text-subtle)',
               }}
             >
-              Powered by NeoNetwork <span className="mono" style={{ marginLeft: '6px' }}>v2.2.3</span>
+              Powered by NeoNetwork <span className="mono" style={{ marginLeft: '6px' }}>v2.2.4</span>
             </div>
           </CardBody>
         </Card>

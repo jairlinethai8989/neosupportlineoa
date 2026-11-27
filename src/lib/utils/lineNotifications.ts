@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import * as line from '@line/bot-sdk';
-import { getReportBroadcastSettings } from '@/lib/reports/broadcastSettings';
 import { resolveProjectById } from '@/lib/projects/projectResolver';
 
 const getEnvLineClient = () => {
@@ -72,7 +71,9 @@ export async function sendLineUserNotification(
 }
 
 /**
- * Send a notification message to the configured internal LINE staff group for a project (or global fallback).
+ * Send a notification message to the configured internal LINE staff group for a project.
+ * Does NOT fall back to the Report Hub broadcast group so the Report Hub Group ID is
+ * reserved exclusively for reports and does not consume LINE push quota on ticket alerts.
  */
 export async function notifyStaffGroupIfConfigured(
   message: string,
@@ -80,22 +81,15 @@ export async function notifyStaffGroupIfConfigured(
 ): Promise<boolean> {
   try {
     const { client, staffGroupId } = await getProjectLineClient(projectId);
-    let targetGroupId = staffGroupId;
+    if (!staffGroupId || !client) return false;
 
-    if (!targetGroupId) {
-      const settings = await getReportBroadcastSettings();
-      targetGroupId = settings.groupId || null;
-    }
-
-    if (!targetGroupId || !client) return false;
-
-    await client.pushMessage(targetGroupId, {
+    await client.pushMessage(staffGroupId, {
       type: 'text',
       text: message,
     });
     return true;
   } catch (error: any) {
-    console.error('Error resolving staff LINE group settings:', error?.message || error);
+    console.error('Error sending staff LINE group notification:', error?.message || error);
     return false;
   }
 }
