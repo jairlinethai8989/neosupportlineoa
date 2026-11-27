@@ -3,9 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useLiff, canUseMockLogin } from '@/hooks/useLiff';
-import { supabase } from '@/lib/supabase';
 import {
-  getPortalBootstrapAction,
   getSurveyTicketAction,
   submitSurveyAction,
 } from '@/app/actions/portalActions';
@@ -29,6 +27,42 @@ import styles from './portal.module.css';
 const ProfileRegistrationModal = React.lazy(() => import('@/components/portal/ProfileRegistrationModal'));
 
 const ITEMS_PER_PAGE = 5;
+const PORTAL_HOME_CACHE_PREFIX = 'neo_portal_home_cache_v1:';
+const PORTAL_HOME_CACHE_TTL_MS = 10 * 60 * 1000;
+
+interface PortalHomeCachePayload {
+  customer: any;
+  activeTickets: any[];
+  pastTickets: any[];
+  totalHistory: number;
+  cachedAt: number;
+}
+
+function readPortalHomeCache(cacheKey: string): PortalHomeCachePayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(`${PORTAL_HOME_CACHE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PortalHomeCachePayload;
+    if (!parsed?.customer?.organization_id || typeof parsed.cachedAt !== 'number') return null;
+    if (Date.now() - parsed.cachedAt > PORTAL_HOME_CACHE_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePortalHomeCache(cacheKey: string, payload: Omit<PortalHomeCachePayload, 'cachedAt'>) {
+  if (typeof window === 'undefined' || !payload.customer?.organization_id) return;
+  try {
+    sessionStorage.setItem(
+      `${PORTAL_HOME_CACHE_PREFIX}${cacheKey}`,
+      JSON.stringify({ ...payload, cachedAt: Date.now() })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 const RATING_LABELS: Record<number, string> = {
   1: 'ควรปรับปรุง',
@@ -266,7 +300,18 @@ const PortalTicketCard = React.memo(function PortalTicketCard({
 });
 
 export default function PortalPage() {
-  const { profile, idToken, isReady, error: liffError, projectConfig, projectOrganizations, login, setMockLogin } = useLiff();
+  const {
+    profile,
+    idToken,
+    isReady,
+    error: liffError,
+    projectConfig,
+    projectOrganizations,
+    customerData: sharedCustomerData,
+    setCustomerData: setSharedCustomerData,
+    login,
+    setMockLogin,
+  } = useLiff();
   const projectQuery =
     projectConfig && !projectConfig.is_default && projectConfig.slug
       ? `?project=${encodeURIComponent(projectConfig.slug)}`
@@ -277,8 +322,9 @@ export default function PortalPage() {
   const [pastTickets, setPastTickets] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
-  const [customerData, setCustomerData] = useState<any>(null);
+  const [customerData, setCustomerData] = useState<any>(sharedCustomerData || null);
   const [fetching, setFetching] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [needsRegistration, setNeedsRegistration] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [historyPage, setHistoryPage] = useState(1);
@@ -306,10 +352,12 @@ export default function PortalPage() {
   useEffect(() => { debouncedSearchQueryRef.current = debouncedSearchQuery; }, [debouncedSearchQuery]);
 
   // FIX #1: Cache customerId & customer record in refs -> avoid re-querying customers table on every fetch
-  const customerIdRef = useRef<string | null>(null);
-  const customerDataRef = useRef<any>(null);
+  const customerIdRef = useRef<string | null>(sharedCustomerData?.id || null);
+  const customerDataRef = useRef<any>(sharedCustomerData || null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const hydratedCacheKeyRef = useRef<string | null>(null);
   const dismissedSurveyIdsRef = useRef<Set<string>>(new Set());
   const submittedSurveyIdsRef = useRef<Set<string>>(new Set());
 
@@ -377,11 +425,18 @@ export default function PortalPage() {
     setShowSurvey(true);
   }, []);
 
-  // FIX #1: fetchTickets only re-queries customers on first load (cached in ref)
+  // FIX #1: fetchTickets uses parallel non-blocking API route + sessionStorage SWR cache
   // FIX #3: reads historyPageRef.current and debouncedSearchQueryRef.current instead of states to keep callback stable
   const fetchTickets = useCallback(async (silent = false) => {
     if (!profile?.userId) return;
     if (inFlightRef.current && silent) return;
+
+    if (!silent && abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     inFlightRef.current = true;
 
     if (!silent) setFetching(true);
@@ -390,25 +445,44 @@ export default function PortalPage() {
       const page = historyPageRef.current;
       const query = debouncedSearchQueryRef.current;
 
-      const bootstrap = await getPortalBootstrapAction({
-        lineUserId: profile.userId,
-        idToken,
-        projectId: realProjectId,
-        projectSlug: projectConfig?.slug || null,
-        page,
-        pageSize: ITEMS_PER_PAGE,
-        searchQuery: query,
+      const res = await fetch('/api/portal/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lineUserId: profile.userId,
+          idToken,
+          projectId: realProjectId,
+          projectSlug: projectConfig?.slug || null,
+          page,
+          pageSize: ITEMS_PER_PAGE,
+          searchQuery: query,
+        }),
+        signal: controller.signal,
       });
+
+      if (!res.ok) {
+        throw new Error(`Portal bootstrap HTTP ${res.status}`);
+      }
+
+      const bootstrap = (await res.json()) as {
+        customer: any;
+        activeTickets: any[];
+        pastTickets: any[];
+        totalHistory: number;
+        pendingSurveyTicket: any | null;
+      };
 
       const customer = bootstrap.customer as any;
       if (customer?.id) {
         customerIdRef.current = customer.id;
         customerDataRef.current = customer;
         setCustomerData(customer);
+        setSharedCustomerData(customer);
       }
 
       if (!customer?.id || !customer?.organization_id) {
         setNeedsRegistration(true);
+        setHasLoadedOnce(true);
         return;
       }
 
@@ -416,14 +490,38 @@ export default function PortalPage() {
       setActiveTickets(bootstrap.activeTickets);
       setPastTickets(bootstrap.pastTickets);
       setTotalHistory(bootstrap.totalHistory);
+      setHasLoadedOnce(true);
+
+      if (page === 1 && !query) {
+        const cacheKey = `${profile.userId}:${realProjectId || 'default'}`;
+        writePortalHomeCache(cacheKey, {
+          customer,
+          activeTickets: bootstrap.activeTickets,
+          pastTickets: bootstrap.pastTickets,
+          totalHistory: bootstrap.totalHistory,
+        });
+      }
+
       applyPendingSurveyCandidate(bootstrap.pendingSurveyTicket || null);
-    } catch (err) {
-      console.error('Portal Fetch Error:', err);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        console.error('Portal Fetch Error:', err);
+      }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       inFlightRef.current = false;
       setFetching(false);
     }
-  }, [profile?.userId, idToken, realProjectId, projectConfig?.slug, applyPendingSurveyCandidate]);
+  }, [
+    profile?.userId,
+    idToken,
+    realProjectId,
+    projectConfig?.slug,
+    applyPendingSurveyCandidate,
+    setSharedCustomerData,
+  ]);
   // NOTE: historyPage/debouncedSearchQuery intentionally excluded — read via refs to keep callback stable
 
   // Trigger re-fetch when historyPage or debouncedSearchQuery changes (without recreating fetchTickets)
@@ -434,10 +532,29 @@ export default function PortalPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [historyPage, debouncedSearchQuery]);
 
-  // Initial load + focus/popstate refresh (debounced)
+  // Initial load with instant SWR cache hydration + focus/popstate refresh (debounced)
   useEffect(() => {
     if (profile?.userId) {
-      void fetchTickets();
+      const cacheKey = `${profile.userId}:${realProjectId || 'default'}`;
+      let hydratedFromCache = false;
+      if (hydratedCacheKeyRef.current !== cacheKey) {
+        hydratedCacheKeyRef.current = cacheKey;
+        const cached = readPortalHomeCache(cacheKey);
+        if (cached) {
+          customerIdRef.current = cached.customer.id;
+          customerDataRef.current = cached.customer;
+          setCustomerData(cached.customer);
+          setSharedCustomerData(cached.customer);
+          setActiveTickets(cached.activeTickets);
+          setPastTickets(cached.pastTickets);
+          setTotalHistory(cached.totalHistory);
+          setNeedsRegistration(false);
+          setHasLoadedOnce(true);
+          setFetching(false);
+          hydratedFromCache = true;
+        }
+      }
+      void fetchTickets(hydratedFromCache);
     }
 
     const scheduleRefresh = () => {
@@ -460,7 +577,7 @@ export default function PortalPage() {
         clearTimeout(refreshTimerRef.current);
       }
     };
-  }, [fetchTickets, profile?.userId]);
+  }, [fetchTickets, profile?.userId, realProjectId, setSharedCustomerData]);
 
   // Trigger CSAT survey directly if redirected with survey_ticket_id query parameter (via server action)
   useEffect(() => {
@@ -497,32 +614,42 @@ export default function PortalPage() {
     void checkDirectSurvey();
   }, [markSurveySubmitted]);
 
-  // FIX #3: Realtime subscription depends only on customerId (stable), NOT historyPage
+  // FIX #3: Lazy-load Supabase Realtime client so it doesn't bloat initial portal bundle
   useEffect(() => {
     if (!customerData?.id) return;
     const customerId = customerData.id;
+    let active = true;
+    let channel: any = null;
+    let supabaseClient: any = null;
 
-    const channel = supabase
-      .channel(`portal_tickets_${customerId}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'tickets',
-        filter: `customer_id=eq.${customerId}`
-      }, () => {
-        if (refreshTimerRef.current) {
-          clearTimeout(refreshTimerRef.current);
-        }
-        refreshTimerRef.current = setTimeout(() => {
-          void fetchTickets(true);
-        }, 350);
-      })
-      .subscribe((status) => {
-        console.log(`[Portal Realtime] Subscription status for customer ${customerId}:`, status);
-      });
+    void import('@/lib/supabase').then(({ supabase }) => {
+      if (!active) return;
+      supabaseClient = supabase;
+      channel = supabase
+        .channel(`portal_tickets_${customerId}`)
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'tickets',
+          filter: `customer_id=eq.${customerId}`
+        }, () => {
+          if (refreshTimerRef.current) {
+            clearTimeout(refreshTimerRef.current);
+          }
+          refreshTimerRef.current = setTimeout(() => {
+            void fetchTickets(true);
+          }, 350);
+        })
+        .subscribe((status: string) => {
+          console.log(`[Portal Realtime] Subscription status for customer ${customerId}:`, status);
+        });
+    });
 
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+      if (supabaseClient && channel) {
+        supabaseClient.removeChannel(channel);
+      }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerData?.id]);
@@ -597,7 +724,7 @@ export default function PortalPage() {
   const customerOrgName = customerData?.organizations?.name || '';
   const totalHistoryPages = Math.ceil(totalHistory / ITEMS_PER_PAGE) || 1;
 
-  if (!isReady || (profile && fetching && !needsRegistration)) {
+  if (!isReady) {
     return (
       <div className={styles.root} style={accentStyle} role="status" aria-live="polite" aria-label="กำลังโหลดข้อมูล">
         <div className={styles.header}>
@@ -611,7 +738,7 @@ export default function PortalPage() {
         </div>
         <span className={styles.skeleton} style={{ width: '100%', height: 48, borderRadius: 10 }} />
         <div className={styles.list}>
-          {[1, 2, 3].map((i) => (
+          {[1, 2].map((i) => (
             <div key={i} className={styles.card}>
               <span className={styles.skeleton} style={{ width: 120, height: 18, marginBottom: 8 }} />
               <span className={styles.skeleton} style={{ width: '60%', height: 14, marginBottom: 16 }} />
@@ -727,7 +854,17 @@ export default function PortalPage() {
             {activeTickets.length > 0 && <span className={styles.countPill}>{activeTickets.length}</span>}
           </div>
 
-          {activeTickets.length === 0 ? (
+          {fetching && !hasLoadedOnce ? (
+            <div className={styles.list} role="status" aria-label="กำลังโหลดใบงาน">
+              {[1, 2].map((i) => (
+                <div key={i} className={styles.card}>
+                  <span className={styles.skeleton} style={{ width: 120, height: 18, marginBottom: 8 }} />
+                  <span className={styles.skeleton} style={{ width: '65%', height: 14, marginBottom: 14 }} />
+                  <span className={styles.skeleton} style={{ width: '100%', height: 22 }} />
+                </div>
+              ))}
+            </div>
+          ) : activeTickets.length === 0 ? (
             <p className={styles.empty}>ขณะนี้คุณไม่มีใบงานที่ค้างอยู่</p>
           ) : (
             <ul className={styles.list}>
@@ -766,7 +903,16 @@ export default function PortalPage() {
             />
           </div>
 
-          {pastTickets.length === 0 ? (
+          {fetching && !hasLoadedOnce ? (
+            <div className={styles.list} role="status" aria-label="กำลังโหลดประวัติการแจ้งงาน">
+              {[1, 2].map((i) => (
+                <div key={i} className={styles.card}>
+                  <span className={styles.skeleton} style={{ width: 140, height: 16, marginBottom: 8 }} />
+                  <span className={styles.skeleton} style={{ width: '45%', height: 14 }} />
+                </div>
+              ))}
+            </div>
+          ) : pastTickets.length === 0 ? (
             <p className={styles.empty}>
               {searchQuery.trim() ? 'ไม่พบประวัติการแจ้งงานที่ตรงกับการค้นหา' : 'ยังไม่มีประวัติการแจ้งงาน'}
             </p>

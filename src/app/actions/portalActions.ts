@@ -517,7 +517,13 @@ export async function getPortalTicketDetailAction(input: {
     const projectId = (ticketData as { project_id?: string | null }).project_id || null;
     const customerId = (ticketData as { customer_id?: string | null }).customer_id || null;
 
-    if ((input.lineUserId || input.idToken) && customerId) {
+    // Run project resolution, conversation lookup, logs, and survey in parallel
+    // while strictly verifying ownership before returning any ticket data.
+    const needsAuthCheck = Boolean((input.lineUserId || input.idToken) && customerId);
+
+    const verifyOwnership = async (): Promise<boolean> => {
+      if (!needsAuthCheck) return true;
+
       const project = projectId
         ? await resolveProjectById(projectId)
         : await resolveProjectBySlug(null);
@@ -539,37 +545,58 @@ export async function getPortalTicketDetailAction(input: {
       }
 
       const { data: ownerCustomer } = await ownerQuery.limit(1).maybeSingle();
-      if (!ownerCustomer || ownerCustomer.id !== customerId) {
-        return {
-          ticket: null,
-          conversationId: null,
-          messages: [],
-          logs: [],
-          survey: emptySurvey,
-          forbidden: true,
-          error: 'Access denied: user does not own this ticket',
-        };
-      }
-    }
+      return Boolean(ownerCustomer && ownerCustomer.id === customerId);
+    };
 
-    const { data: convData } = await supabaseAdmin
-      .from('conversations')
-      .select('id')
-      .eq('current_ticket_id', input.ticketId)
-      .order('last_message_at', { ascending: false, nullsFirst: false })
-      .limit(1)
-      .maybeSingle();
-
-    let cid: string | null = convData?.id || null;
-    if (!cid && customerId) {
-      const { data: convFallback } = await supabaseAdmin
+    const resolveConversationId = async (): Promise<string | null> => {
+      const { data: convData } = await supabaseAdmin
         .from('conversations')
         .select('id')
-        .eq('customer_id', customerId)
+        .eq('current_ticket_id', input.ticketId)
         .order('last_message_at', { ascending: false, nullsFirst: false })
         .limit(1)
         .maybeSingle();
-      cid = convFallback?.id || null;
+
+      if (convData?.id) return convData.id;
+
+      if (customerId) {
+        const { data: convFallback } = await supabaseAdmin
+          .from('conversations')
+          .select('id')
+          .eq('customer_id', customerId)
+          .order('last_message_at', { ascending: false, nullsFirst: false })
+          .limit(1)
+          .maybeSingle();
+        return convFallback?.id || null;
+      }
+      return null;
+    };
+
+    const [isOwner, cid, logsRes, surveyRes] = await Promise.all([
+      verifyOwnership(),
+      resolveConversationId(),
+      supabaseAdmin
+        .from('ticket_logs')
+        .select('id, created_at, action_type, to_status')
+        .eq('ticket_id', input.ticketId)
+        .order('created_at', { ascending: false }),
+      supabaseAdmin
+        .from('csat_surveys')
+        .select('score, responded_at')
+        .eq('ticket_id', input.ticketId)
+        .maybeSingle(),
+    ]);
+
+    if (!isOwner) {
+      return {
+        ticket: null,
+        conversationId: null,
+        messages: [],
+        logs: [],
+        survey: emptySurvey,
+        forbidden: true,
+        error: 'Access denied: user does not own this ticket',
+      };
     }
 
     let messagesQuery = supabaseAdmin
@@ -587,19 +614,7 @@ export async function getPortalTicketDetailAction(input: {
       messagesQuery = messagesQuery.eq('ticket_id', input.ticketId);
     }
 
-    const [messagesRes, logsRes, surveyRes] = await Promise.all([
-      messagesQuery.order('created_at', { ascending: true }),
-      supabaseAdmin
-        .from('ticket_logs')
-        .select('id, created_at, action_type, to_status')
-        .eq('ticket_id', input.ticketId)
-        .order('created_at', { ascending: false }),
-      supabaseAdmin
-        .from('csat_surveys')
-        .select('score, responded_at')
-        .eq('ticket_id', input.ticketId)
-        .maybeSingle(),
-    ]);
+    const messagesRes = await messagesQuery.order('created_at', { ascending: true });
 
     const sData = surveyRes.data as {
       score?: number | null;
@@ -836,6 +851,8 @@ export async function getPortalBootstrapAction(input: {
   page?: number;
   pageSize?: number;
   searchQuery?: string;
+  mode?: 'full' | 'customer_only';
+  skipSurveyCheck?: boolean;
 }): Promise<{
   customer: Record<string, unknown> | null;
   activeTickets: Record<string, unknown>[];
@@ -859,7 +876,9 @@ export async function getPortalBootstrapAction(input: {
 
     let custQuery = supabaseAdmin
       .from('customers')
-      .select('*, organizations(name, abbreviation)')
+      .select(
+        'id, display_name, full_name, organization_id, department_id, position_id, project_id, organizations(name, abbreviation)'
+      )
       .eq('line_user_id', identity.lineUserId);
 
     if (realProjectId) {
@@ -878,7 +897,7 @@ export async function getPortalBootstrapAction(input: {
       };
     }
 
-    if (!customer || !customer.organization_id) {
+    if (!customer || !customer.organization_id || input.mode === 'customer_only') {
       return {
         customer: (customer as Record<string, unknown>) || null,
         activeTickets: [],
@@ -893,6 +912,7 @@ export async function getPortalBootstrapAction(input: {
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
     const cleanQuery = (input.searchQuery || '').trim();
+    const shouldCheckSurvey = !input.skipSurveyCheck && page === 1 && !cleanQuery;
 
     let pastQuery = supabaseAdmin
       .from('tickets')
@@ -912,15 +932,16 @@ export async function getPortalBootstrapAction(input: {
         .not('status', 'in', '("Resolved","Closed","Canceled","resolved","closed","canceled")')
         .order('created_at', { ascending: false }),
       pastQuery.order('created_at', { ascending: false }).range(from, to),
-      // Only consider tickets currently in 'Resolved' status (awaiting customer CSAT)
-      // Once rated, submitSurveyAction marks them 'Closed' + sets csat_surveys.responded_at.
-      supabaseAdmin
-        .from('tickets')
-        .select('id, ticket_no, subject, status, created_at, resolved_at')
-        .eq('customer_id', customer.id)
-        .in('status', ['Resolved', 'resolved'])
-        .order('resolved_at', { ascending: false, nullsFirst: false })
-        .limit(5),
+      // Only consider tickets currently in 'Resolved' status on initial home view
+      shouldCheckSurvey
+        ? supabaseAdmin
+            .from('tickets')
+            .select('id, ticket_no, subject, status, created_at, resolved_at')
+            .eq('customer_id', customer.id)
+            .in('status', ['Resolved', 'resolved'])
+            .order('resolved_at', { ascending: false, nullsFirst: false })
+            .limit(5)
+        : Promise.resolve({ data: [], error: null }),
     ]);
 
     let pendingSurveyTicket: Record<string, unknown> | null = null;

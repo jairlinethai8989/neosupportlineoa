@@ -1,4 +1,4 @@
-# NEO Support V2.2.1 - แพลตฟอร์มการสนับสนุนแบบ Omnichannel & Hospital Command Portal
+# NEO Support V2.2.2 - แพลตฟอร์มการสนับสนุนแบบ Omnichannel & Hospital Command Portal
 
 NEO Support คือแดชบอร์ดการสนับสนุนระดับองค์กรสำหรับ **LINE Official Accounts** ขับเคลื่อนด้วย Next.js 14, Supabase และระบบการออกแบบ Glassmorphism ระดับพรีเมียม
 

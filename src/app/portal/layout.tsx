@@ -1,4 +1,5 @@
 import React from 'react';
+import { PortalLiffProvider } from '@/contexts/PortalLiffContext';
 
 export default function PortalLayout({
   children,
@@ -6,24 +7,26 @@ export default function PortalLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="portal-container">
-      <header className="portal-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div className="portal-logo-box">
-            <span className="portal-logo-text">NEO</span>
+    <PortalLiffProvider>
+      <div className="portal-container">
+        <header className="portal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div className="portal-logo-box">
+              <span className="portal-logo-text">NEO</span>
+            </div>
+            <h1 className="portal-title-text">Support Center</h1>
           </div>
-          <h1 className="portal-title-text">Support Center</h1>
-        </div>
-        <div id="portal-header-action"></div>
-      </header>
+          <div id="portal-header-action"></div>
+        </header>
 
-      <main className="portal-main">
-        {children}
-      </main>
+        <main className="portal-main">
+          {children}
+        </main>
 
-      <footer className="portal-footer">
-        <p className="portal-footer-text">© 2026 NEO Support. Powered by Omni AI.</p>
-      </footer>
-    </div>
+        <footer className="portal-footer">
+          <p className="portal-footer-text">© 2026 NEO Support. Powered by Omni AI.</p>
+        </footer>
+      </div>
+    </PortalLiffProvider>
   );
 }

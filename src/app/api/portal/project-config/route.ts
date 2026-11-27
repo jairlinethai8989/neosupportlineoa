@@ -5,6 +5,26 @@ import {
   toProjectPublicConfig,
 } from '@/lib/projects/projectResolver';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import type { ProjectPublicConfig } from '@/types/project';
+
+interface CachedPortalPayload {
+  project: ProjectPublicConfig;
+  organizations: Array<{
+    id: string;
+    name: string;
+    abbreviation?: string | null;
+    project_id?: string | null;
+  }>;
+  subjectTypes: string[];
+  expiresAt: number;
+}
+
+const PORTAL_CONFIG_CACHE_TTL_MS = 60_000;
+const portalConfigCache = new Map<string, CachedPortalPayload>();
+
+const CACHE_HEADERS = {
+  'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+};
 
 export async function GET(req: Request) {
   try {
@@ -34,6 +54,19 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 });
     }
 
+    const cacheKey = project.id || 'default-env-fallback';
+    const cached = portalConfigCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return NextResponse.json(
+        {
+          project: cached.project,
+          organizations: cached.organizations,
+          subjectTypes: cached.subjectTypes,
+        },
+        { headers: CACHE_HEADERS }
+      );
+    }
+
     const publicConfig = toProjectPublicConfig(project);
     const realProjectId = project.id === 'default-env-fallback' ? null : project.id;
 
@@ -58,11 +91,18 @@ export async function GET(req: Request) {
       subjectQuery,
     ]);
 
-    return NextResponse.json({
+    const payload = {
       project: publicConfig,
       organizations: organizations || [],
       subjectTypes: (subjectTypes || []).map((item) => item.name),
+    };
+
+    portalConfigCache.set(cacheKey, {
+      ...payload,
+      expiresAt: Date.now() + PORTAL_CONFIG_CACHE_TTL_MS,
     });
+
+    return NextResponse.json(payload, { headers: CACHE_HEADERS });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to load project config';
     return NextResponse.json({ error: message }, { status: 500 });

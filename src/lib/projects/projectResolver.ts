@@ -20,7 +20,7 @@ const PROJECT_SELECT_COLUMNS = `
   is_active
 `;
 
-const CACHE_TTL_MS = 30_000;
+const CACHE_TTL_MS = 120_000;
 const projectCache = new Map<string, { value: ProjectCredentials; expiresAt: number }>();
 
 export function invalidateProjectResolverCache() {

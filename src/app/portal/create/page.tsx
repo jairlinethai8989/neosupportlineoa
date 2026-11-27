@@ -4,7 +4,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import clsx from 'clsx';
 import { useLiff } from '@/hooks/useLiff';
-import { supabase } from '@/lib/supabase';
 import {
   ArrowLeft,
   Loader2,
@@ -15,11 +14,24 @@ import {
   X,
 } from 'lucide-react';
 import { compressImage } from '@/lib/utils/imageCompression';
-import { createPortalTicketAction, getPortalBootstrapAction } from '@/app/actions/portalActions';
+import { createPortalTicketAction } from '@/app/actions/portalActions';
 import type { TicketImpactLevel } from '@/lib/tickets/triage';
 import styles from '../portal.module.css';
 
 const ChatAttachmentModal = React.lazy(() => import('@/components/chat/ChatAttachmentModal'));
+
+function invalidatePortalHomeCache() {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('neo_portal_home_cache_v1:')) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -38,7 +50,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 
 export default function CreateTicketPage() {
   const router = useRouter();
-  const { profile, getIdToken, isReady, projectConfig, projectSubjectTypes } = useLiff();
+  const {
+    profile,
+    getIdToken,
+    isReady,
+    projectConfig,
+    projectSubjectTypes,
+    customerData: sharedCustomerData,
+    setCustomerData: setSharedCustomerData,
+  } = useLiff();
   const projectQuery =
     projectConfig && !projectConfig.is_default && projectConfig.slug
       ? `?project=${encodeURIComponent(projectConfig.slug)}`
@@ -49,33 +69,55 @@ export default function CreateTicketPage() {
   const [subject, setSubject] = useState('');
   const [urgency, setUrgency] = useState<'normal' | 'urgent'>('normal');
   const [description, setDescription] = useState('');
-  const [subjectTypes, setSubjectTypes] = useState<string[]>([]);
+  const [subjectTypes, setSubjectTypes] = useState<string[]>(() =>
+    projectSubjectTypes && projectSubjectTypes.length > 0
+      ? projectSubjectTypes
+      : ['ลบ', 'แก้ไขออเดอร์', 'แจ้ง error', 'เรื่องอื่นๆ']
+  );
   const [file, setFile] = useState<File | null>(null);
   const [isAttachOpen, setIsAttachOpen] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [customerData, setCustomerData] = useState<any>(null);
-  const [checking, setChecking] = useState(true);
+  const [customerData, setCustomerData] = useState<any>(sharedCustomerData || null);
+  const [checking, setChecking] = useState<boolean>(!sharedCustomerData?.organization_id);
 
   const checkedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!profile?.userId || !projectConfig) return;
 
+    // Instant fast-path: customer is already verified in shared PortalLiffContext!
+    if (sharedCustomerData?.organization_id) {
+      setCustomerData(sharedCustomerData);
+      setChecking(false);
+      return;
+    }
+
     const checkKey = `${profile.userId}:${realProjectId || 'default'}`;
     if (checkedKeyRef.current === checkKey) return;
     checkedKeyRef.current = checkKey;
 
+    const controller = new AbortController();
     let cancelled = false;
     async function checkCustomer() {
       try {
-        const bootstrap = await getPortalBootstrapAction({
-          lineUserId: profile?.userId,
-          idToken: getIdToken(),
-          projectId: realProjectId,
-          projectSlug: projectConfig?.slug || null,
+        const res = await fetch('/api/portal/bootstrap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            lineUserId: profile?.userId,
+            idToken: getIdToken(),
+            projectId: realProjectId,
+            projectSlug: projectConfig?.slug || null,
+            mode: 'customer_only',
+          }),
+          signal: controller.signal,
         });
+        if (!res.ok) {
+          throw new Error('ไม่สามารถตรวจสอบข้อมูลผู้ใช้งานได้');
+        }
+        const bootstrap = (await res.json()) as { customer?: any };
         if (cancelled) return;
 
         const customer = bootstrap.customer as any;
@@ -83,13 +125,14 @@ export default function CreateTicketPage() {
           router.push(`/portal${projectQuery}`);
         } else {
           setCustomerData(customer);
+          setSharedCustomerData(customer);
           const subjects = projectSubjectTypes || [];
           setSubjectTypes(
             subjects.length > 0 ? subjects : ['ลบ', 'แก้ไขออเดอร์', 'แจ้ง error', 'เรื่องอื่นๆ']
           );
         }
-      } catch (err) {
-        if (!cancelled) {
+      } catch (err: any) {
+        if (!cancelled && err?.name !== 'AbortError') {
           console.error('Portal create bootstrap error:', err);
           setError('ไม่สามารถตรวจสอบข้อมูลผู้ใช้งานได้ กรุณาลองใหม่อีกครั้ง');
         }
@@ -101,8 +144,19 @@ export default function CreateTicketPage() {
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [profile?.userId, getIdToken, projectConfig, projectQuery, projectSubjectTypes, realProjectId, router]);
+  }, [
+    profile?.userId,
+    getIdToken,
+    projectConfig,
+    projectQuery,
+    projectSubjectTypes,
+    realProjectId,
+    router,
+    sharedCustomerData,
+    setSharedCustomerData,
+  ]);
 
   // Keep subject options in sync if projectSubjectTypes finishes updating after initial check
   useEffect(() => {
@@ -165,6 +219,7 @@ export default function CreateTicketPage() {
           }
         }
 
+        const { supabase } = await import('@/lib/supabase');
         const fileName = `portal_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
         const { error: uploadError } = await withTimeout(
           supabase.storage.from('chat_media').upload(fileName, fileToUpload, { contentType }),
@@ -205,6 +260,7 @@ export default function CreateTicketPage() {
         throw new Error('ไม่สามารถสร้างใบงานได้ กรุณาลองใหม่อีกครั้ง');
       }
 
+      invalidatePortalHomeCache();
       router.replace(`/portal/tickets/${createdTicket.id}${projectQuery}`);
     } catch (err: any) {
       setError(err?.message || 'ไม่สามารถส่งใบแจ้งงานได้ กรุณาลองใหม่อีกครั้ง');

@@ -3,7 +3,6 @@
 /* eslint-disable @next/next/no-img-element */
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
 import {
   ArrowLeft,
   ArrowDown,
@@ -20,12 +19,49 @@ import {
 } from 'lucide-react';
 import { useLiff } from '@/hooks/useLiff';
 import {
-  getPortalTicketDetailAction,
   sendPortalMessageAction,
   submitSurveyAction,
 } from '@/app/actions/portalActions';
 import { compressImage } from '@/lib/utils/imageCompression';
 import styles from './ticket.module.css';
+
+const TICKET_CACHE_PREFIX = 'neo_portal_ticket_cache_v1:';
+const TICKET_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface TicketCachePayload {
+  ticket: any;
+  conversationId: string | null;
+  messages: any[];
+  logs: any[];
+  survey: { responded: boolean; value: number; hasSurveyRecord: boolean };
+  cachedAt: number;
+}
+
+function readTicketCache(ticketId: string): TicketCachePayload | null {
+  if (typeof window === 'undefined' || !ticketId) return null;
+  try {
+    const raw = sessionStorage.getItem(`${TICKET_CACHE_PREFIX}${ticketId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TicketCachePayload;
+    if (!parsed?.ticket || typeof parsed.cachedAt !== 'number') return null;
+    if (Date.now() - parsed.cachedAt > TICKET_CACHE_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeTicketCache(ticketId: string, payload: Omit<TicketCachePayload, 'cachedAt'>) {
+  if (typeof window === 'undefined' || !ticketId || !payload.ticket) return;
+  try {
+    sessionStorage.setItem(
+      `${TICKET_CACHE_PREFIX}${ticketId}`,
+      JSON.stringify({ ...payload, cachedAt: Date.now() })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const ChatAttachmentModal = React.lazy(() => import('@/components/chat/ChatAttachmentModal'));
 const ImageEditorModal = React.lazy(() => import('@/components/modals/ImageEditorModal'));
@@ -258,19 +294,52 @@ export default function TicketDetailPage() {
     ticketStatusRef.current = ticket?.status || null;
   }, [ticket?.status]);
 
-  // 1. Fetch initial ticket data once isReady and ticketId are available
+  // 1. Fetch initial ticket data via parallel API route + instant sessionStorage SWR hydration
   useEffect(() => {
     if (!ticketId || !isReady) return;
 
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const cached = readTicketCache(ticketId);
+    if (cached) {
+      setTicket(cached.ticket);
+      if (cached.conversationId) {
+        setConversationId(cached.conversationId);
+        conversationIdRef.current = cached.conversationId;
+      }
+      setMessages(cached.messages);
+      setLogs(cached.logs);
+      if (cached.survey?.responded) {
+        setHasResponded(true);
+        if (cached.survey.value) setSurveyScore(cached.survey.value);
+      }
+      setLoading(false);
+    }
+
     async function fetchTicketData() {
       if (!ticketId) return;
-      setLoading(true);
+      if (!cached) setLoading(true);
       try {
-        const detail = await getPortalTicketDetailAction({
-          ticketId,
-          lineUserId: profile?.userId || null,
-          idToken: getIdToken(),
+        const res = await fetch(`/api/portal/tickets/${encodeURIComponent(ticketId)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            lineUserId: profile?.userId || null,
+            idToken: getIdToken(),
+          }),
+          signal: controller.signal,
         });
+
+        const detail = (await res.json()) as {
+          ticket: any;
+          conversationId: string | null;
+          messages: any[];
+          logs: any[];
+          survey: { responded: boolean; value: number; hasSurveyRecord: boolean };
+          forbidden?: boolean;
+        };
+        if (cancelled) return;
 
         if (detail.forbidden || !detail.ticket) {
           if (detail.forbidden) {
@@ -292,6 +361,14 @@ export default function TicketDetailPage() {
         setMessages(detail.messages);
         setLogs(detail.logs);
 
+        writeTicketCache(ticketId, {
+          ticket: ticketData,
+          conversationId: detail.conversationId,
+          messages: detail.messages,
+          logs: detail.logs,
+          survey: detail.survey,
+        });
+
         if (detail.survey.responded) {
           setHasResponded(true);
           if (detail.survey.value) setSurveyScore(detail.survey.value);
@@ -303,43 +380,64 @@ export default function TicketDetailPage() {
           setShowSurvey(true);
         }
       } catch (err: any) {
-        console.error('Error fetching ticket:', err);
+        if (!cancelled && err?.name !== 'AbortError') {
+          console.error('Error fetching ticket:', err);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
 
     void fetchTicketData();
 
     return () => {
+      cancelled = true;
+      controller.abort();
       conversationIdRef.current = null;
       setConversationId(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isReady, profile?.userId, ticketId]);
 
-  // 2. Stable Supabase Realtime subscription — depends ONLY on ticketId
-  // FIX #2 & #4: Channel is created once per ticketId and never torn down due to conversationId change.
-  // All handlers read conversationIdRef.current for the latest conversation ID without needing conversationId in deps.
+  // 2. Stable lazy-loaded Supabase Realtime subscription — depends ONLY on ticketId
   useEffect(() => {
     if (!ticketId) return;
 
-    console.log(`[Realtime] Initializing stable channel for ticket: ${ticketId}`);
+    let active = true;
+    let channel: any = null;
+    let supabaseClient: any = null;
+    let realtimeConnected = false;
 
-    // Helper: fetch all messages for this ticket via Server Action (bypasses anon RLS)
     const refetchMessages = () => {
-      void getPortalTicketDetailAction({
-        ticketId,
-        lineUserId: profile?.userId || null,
-        idToken: getIdToken(),
-      }).then((detail) => {
-        if (detail.messages) setMessages(detail.messages);
-        if (detail.ticket) setTicket(detail.ticket);
-        if (detail.logs) setLogs(detail.logs);
-      });
+      void fetch(`/api/portal/tickets/${encodeURIComponent(ticketId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lineUserId: profile?.userId || null,
+          idToken: getIdToken(),
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((detail) => {
+          if (!active || !detail || detail.forbidden) return;
+          if (detail.messages) setMessages(detail.messages);
+          if (detail.ticket) setTicket(detail.ticket);
+          if (detail.logs) setLogs(detail.logs);
+          if (detail.ticket) {
+            writeTicketCache(ticketId, {
+              ticket: detail.ticket,
+              conversationId: detail.conversationId || conversationIdRef.current,
+              messages: detail.messages || [],
+              logs: detail.logs || [],
+              survey: detail.survey || { responded: false, value: 0, hasSurveyRecord: false },
+            });
+          }
+        })
+        .catch(() => {
+          // ignore transient poll errors
+        });
     };
 
-    // Helper: deduplicated message insert handler
     const handleMessageInsert = (msg: any) => {
       if (msg?.is_internal) return;
       setMessages(prev => {
@@ -358,127 +456,6 @@ export default function TicketDetailPage() {
       });
     };
 
-    const channel = supabase
-      .channel(`portal-ticket-stable-${ticketId}`)
-
-      // A. Messages by ticket_id (covers all messages regardless of conversation)
-      .on('postgres_changes', {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'messages',
-        filter: `ticket_id=eq.${ticketId}`,
-      }, (payload: any) => {
-        console.log('[Realtime] Message INSERT (ticket_id)', payload.new?.id);
-        handleMessageInsert(payload.new);
-      })
-      .on('postgres_changes', {
-        event: 'UPDATE',
-        schema: 'public',
-        table: 'messages',
-        filter: `ticket_id=eq.${ticketId}`,
-      }, (payload: any) => {
-        console.log('[Realtime] Message UPDATE (ticket_id)', payload.new?.id);
-        setMessages(prev => prev.map(m => m.id === payload.new.id ? payload.new : m));
-      })
-
-      // B. Conversations linked to this ticket — discover conversationId dynamically
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'conversations',
-        filter: `current_ticket_id=eq.${ticketId}`,
-      }, (payload: any) => {
-        const newCid = payload.new?.id || payload.old?.id;
-        console.log('[Realtime] Conversation event (by ticket_id)', newCid);
-        if (newCid && newCid !== conversationIdRef.current) {
-          console.log(`[Realtime] Discovered conversation: ${newCid}`);
-          conversationIdRef.current = newCid;
-          setConversationId(newCid);
-        }
-        // Re-fetch messages to capture any messages linked by conversation_id
-        refetchMessages();
-      })
-
-      // C. Ticket status updates
-      .on('postgres_changes', {
-        event: 'UPDATE',
-        schema: 'public',
-        table: 'tickets',
-        filter: `id=eq.${ticketId}`,
-      }, (payload: any) => {
-        const nextTicket = payload.new;
-        console.log('[Realtime] Ticket UPDATE', nextTicket?.status);
-
-        // Safety: Filter out null/undefined fields from Postgres UPDATE payload to avoid nulling out local state
-        const cleanUpdate: any = {};
-        Object.keys(nextTicket).forEach(key => {
-          if (nextTicket[key] !== null && nextTicket[key] !== undefined) {
-            cleanUpdate[key] = nextTicket[key];
-          }
-        });
-        setTicket((prev: any) => prev ? { ...prev, ...cleanUpdate } : prev);
-
-        // Background fetch to sync relations (e.g. assigned_agent details)
-        supabase
-          .from('tickets')
-          .select(`*, assigned_agent:profiles!assigned_agent_id(*)`)
-          .eq('id', ticketId)
-          .maybeSingle()
-          .then(({ data }: any) => {
-            if (data) setTicket(data);
-          });
-
-        supabase
-          .from('ticket_logs')
-          .select('id, created_at, action_type, to_status')
-          .eq('ticket_id', ticketId)
-          .order('created_at', { ascending: false })
-          .then(({ data }: any) => { if (data) setLogs(data); });
-        if (
-          String(nextTicket?.status || '').toLowerCase() === 'resolved' &&
-          !hasRespondedRef.current &&
-          !isSurveyHandled(ticketId)
-        ) {
-          setShowSurvey(true);
-        }
-      })
-
-      // D. CSAT survey updates
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'csat_surveys',
-        filter: `ticket_id=eq.${ticketId}`,
-      }, (payload: any) => {
-        const nextSurvey = payload.new;
-        const value = nextSurvey?.score || 0;
-        const responded = Boolean(nextSurvey?.responded_at || value > 0);
-        if (responded) {
-          setHasResponded(true);
-          if (value) setSurveyScore(value);
-          persistSurveyFlag(ticketId, 'submitted');
-          setShowSurvey(false);
-          return;
-        }
-        if (
-          !hasRespondedRef.current &&
-          !isSurveyHandled(ticketId) &&
-          String(ticketStatusRef.current || payload.old?.status || '').toLowerCase() === 'resolved'
-        ) {
-          setShowSurvey(true);
-        }
-      })
-
-      .subscribe((status, err) => {
-        console.log(`[Realtime] Channel status for ticket ${ticketId}:`, status, err || '');
-        if (status === 'CHANNEL_ERROR' || status === 'CLOSED') {
-          console.warn('[Realtime] Channel error or closed, forcing resync & reconnect.');
-          refetchMessages();
-          supabase.realtime.connect();
-        }
-      });
-
-    // Dynamic fallback polling to save mobile battery and handle disconnects
     let poller: any = null;
     const startPoller = (intervalMs: number) => {
       if (poller) window.clearInterval(poller);
@@ -487,26 +464,122 @@ export default function TicketDetailPage() {
       }, intervalMs);
     };
 
+    const getAdaptivePollInterval = () => {
+      if (document.visibilityState !== 'visible') return 60000;
+      return realtimeConnected ? 45000 : 15000;
+    };
+
+    void import('@/lib/supabase').then(({ supabase }) => {
+      if (!active) return;
+      supabaseClient = supabase;
+
+      channel = supabase
+        .channel(`portal-ticket-stable-${ticketId}`)
+        .on('postgres_changes', {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `ticket_id=eq.${ticketId}`,
+        }, (payload: any) => {
+          handleMessageInsert(payload.new);
+        })
+        .on('postgres_changes', {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `ticket_id=eq.${ticketId}`,
+        }, (payload: any) => {
+          setMessages(prev => prev.map(m => m.id === payload.new.id ? payload.new : m));
+        })
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'conversations',
+          filter: `current_ticket_id=eq.${ticketId}`,
+        }, (payload: any) => {
+          const newCid = payload.new?.id || payload.old?.id;
+          if (newCid && newCid !== conversationIdRef.current) {
+            conversationIdRef.current = newCid;
+            setConversationId(newCid);
+          }
+          refetchMessages();
+        })
+        .on('postgres_changes', {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'tickets',
+          filter: `id=eq.${ticketId}`,
+        }, (payload: any) => {
+          const nextTicket = payload.new;
+          const cleanUpdate: any = {};
+          Object.keys(nextTicket).forEach(key => {
+            if (nextTicket[key] !== null && nextTicket[key] !== undefined) {
+              cleanUpdate[key] = nextTicket[key];
+            }
+          });
+          setTicket((prev: any) => prev ? { ...prev, ...cleanUpdate } : prev);
+          refetchMessages();
+
+          if (
+            String(nextTicket?.status || '').toLowerCase() === 'resolved' &&
+            !hasRespondedRef.current &&
+            !isSurveyHandled(ticketId)
+          ) {
+            setShowSurvey(true);
+          }
+        })
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'csat_surveys',
+          filter: `ticket_id=eq.${ticketId}`,
+        }, (payload: any) => {
+          const nextSurvey = payload.new;
+          const value = nextSurvey?.score || 0;
+          const responded = Boolean(nextSurvey?.responded_at || value > 0);
+          if (responded) {
+            setHasResponded(true);
+            if (value) setSurveyScore(value);
+            persistSurveyFlag(ticketId, 'submitted');
+            setShowSurvey(false);
+            return;
+          }
+          if (
+            !hasRespondedRef.current &&
+            !isSurveyHandled(ticketId) &&
+            String(ticketStatusRef.current || payload.old?.status || '').toLowerCase() === 'resolved'
+          ) {
+            setShowSurvey(true);
+          }
+        })
+        .subscribe((status: string, err?: unknown) => {
+          console.log(`[Realtime] Channel status for ticket ${ticketId}:`, status, err || '');
+          realtimeConnected = status === 'SUBSCRIBED';
+          startPoller(getAdaptivePollInterval());
+          if (status === 'CHANNEL_ERROR' || status === 'CLOSED') {
+            refetchMessages();
+            supabase.realtime.connect();
+          }
+        });
+    });
+
     const handleVisibilityChange = () => {
+      startPoller(getAdaptivePollInterval());
       if (document.visibilityState === 'visible') {
-        // High frequency refresh when active
-        startPoller(15000);
         refetchMessages();
-      } else {
-        // Low frequency refresh in background
-        startPoller(45000);
       }
     };
 
-    // Initial start
-    startPoller(document.visibilityState === 'visible' ? 15000 : 45000);
+    startPoller(getAdaptivePollInterval());
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      active = false;
       if (poller) window.clearInterval(poller);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      console.log(`[Realtime] Removing channel for ticket: ${ticketId}`);
-      supabase.removeChannel(channel);
+      if (supabaseClient && channel) {
+        supabaseClient.removeChannel(channel);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ticketId]);
@@ -584,6 +657,7 @@ export default function TicketDetailPage() {
         }
       }
 
+      const { supabase } = await import('@/lib/supabase');
       const fileName = `${ticketId}_${Date.now()}.${ext}`;
       const { error: uploadError } = await supabase.storage.from('chat_media').upload(fileName, fileToUpload, { contentType });
       if (uploadError) throw uploadError;

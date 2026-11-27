@@ -184,17 +184,141 @@ export async function POST(req: Request) {
       rawTickets = (primaryRes.data || []) as unknown as RawPortalTicketRow[];
     }
 
-    const ticketIds = rawTickets.map((t) => t.id).filter(Boolean);
+    // 1. Classify tickets & compute overall KPI counts first (no messages needed for KPIs)
+    type ClassifiedTicket = {
+      row: RawPortalTicketRow;
+      customer: { id?: string; display_name?: string | null; full_name?: string | null } | null;
+      assignedAgent: { id?: string; full_name?: string | null } | null;
+      dept: { id?: string; name?: string | null } | null;
+      statusGroup: 'unassigned' | 'in_progress' | 'closed';
+      impactLevel: ReturnType<typeof normalizeImpactLevel>;
+      workgroupCategory: ReturnType<typeof normalizeWorkgroupCategory>;
+      ageDays: number;
+      subject: string;
+      description: string;
+      impactDescription: string | null;
+      reporterName: string;
+      departmentName: string | null;
+      assignedAgentName: string | null;
+      resolutionSummary: string | null;
+      createdAt: string;
+      updatedAt: string | null;
+      resolvedAt: string | null;
+    };
 
-    // Fetch non-internal messages for attachments and public reply history
+    let majorOpen = 0;
+    let minorOpen = 0;
+    let unassigned = 0;
+    let inProgress = 0;
+    let closed30d = 0;
+
+    const classified: ClassifiedTicket[] = rawTickets.map((row) => {
+      const customer = pickSingle(row.customers);
+      const assignedAgent = pickSingle(row.assigned_agent);
+      const dept = pickSingle(row.department_data);
+
+      const statusGroup = classifyStatusGroup(row.status, row.assigned_agent_id);
+      const impactLevel = normalizeImpactLevel(row.impact_level);
+      const workgroupCategory = normalizeWorkgroupCategory(row.workgroup_category);
+      const closedTimestamp = statusGroup === 'closed' ? row.resolved_at || row.updated_at : null;
+      const ageDays = getTicketAgeDays(row.created_at, closedTimestamp) ?? 0;
+
+      const rawSubject = String(row.subject || '').replace(/^\[Private\]\s*/i, '');
+      const rawDesc = String(row.description || '');
+      const createdAt = String(row.created_at || new Date().toISOString());
+      const updatedAt = row.updated_at ? String(row.updated_at) : null;
+      const resolvedAt = row.resolved_at ? String(row.resolved_at) : null;
+
+      if (statusGroup === 'closed') {
+        if (isWithinLastDays(resolvedAt || updatedAt || createdAt, 30)) {
+          closed30d += 1;
+        }
+      } else {
+        if (impactLevel === 'major') majorOpen += 1;
+        else minorOpen += 1;
+
+        if (statusGroup === 'unassigned') unassigned += 1;
+        else inProgress += 1;
+      }
+
+      return {
+        row,
+        customer,
+        assignedAgent,
+        dept,
+        statusGroup,
+        impactLevel,
+        workgroupCategory,
+        ageDays,
+        subject: maskSensitivePatientData(rawSubject),
+        description: maskSensitivePatientData(rawDesc),
+        impactDescription: row.impact_description
+          ? maskSensitivePatientData(String(row.impact_description))
+          : null,
+        reporterName: String(customer?.full_name || customer?.display_name || 'เจ้าหน้าที่ รพ.'),
+        departmentName: dept?.name ? String(dept.name) : null,
+        assignedAgentName: assignedAgent?.full_name ? String(assignedAgent.full_name) : null,
+        resolutionSummary: row.resolution_summary
+          ? maskSensitivePatientData(String(row.resolution_summary))
+          : null,
+        createdAt,
+        updatedAt,
+        resolvedAt,
+      };
+    });
+
+    // 2. Apply server-side filters BEFORE querying messages (avoids scanning messages for hidden/closed tickets)
+    const statusFilter: HospitalPortalStatusFilter =
+      body.statusFilter === 'closed_30d' || body.statusFilter === 'all'
+        ? body.statusFilter
+        : 'open';
+
+    const startMs = body.startDate ? new Date(`${body.startDate}T00:00:00`).getTime() : null;
+    const endMs = body.endDate ? new Date(`${body.endDate}T23:59:59`).getTime() : null;
+    const searchQuery = (body.search || '').trim().toLowerCase();
+
+    const matchedTickets = classified.filter((item) => {
+      if (statusFilter === 'open' && item.statusGroup === 'closed') return false;
+      if (
+        statusFilter === 'closed_30d' &&
+        (item.statusGroup !== 'closed' ||
+          !isWithinLastDays(item.resolvedAt || item.updatedAt || item.createdAt, 30))
+      ) {
+        return false;
+      }
+
+      const createdMs = new Date(item.createdAt).getTime();
+      if (startMs && !Number.isNaN(startMs) && createdMs < startMs) return false;
+      if (endMs && !Number.isNaN(endMs) && createdMs > endMs) return false;
+
+      if (searchQuery) {
+        const haystack = [
+          String(item.row.ticket_no || item.row.id.slice(0, 8)),
+          item.subject,
+          item.description,
+          item.impactDescription || '',
+          item.reporterName,
+          item.departmentName || '',
+          item.assignedAgentName || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(searchQuery)) return false;
+      }
+
+      return true;
+    });
+
+    // 3. Fetch non-internal messages ONLY for the visible filtered tickets
+    const visibleTicketIds = matchedTickets.map((t) => t.row.id).filter(Boolean);
     const attachmentsByTicket = new Map<string, string[]>();
     const repliesByTicket = new Map<string, HospitalPortalReplyItem[]>();
 
-    if (ticketIds.length > 0) {
+    if (visibleTicketIds.length > 0) {
       const { data: msgRows } = await supabaseAdmin
         .from('messages')
         .select('id, ticket_id, sender_type, content, message_type, media_path, is_internal, created_at')
-        .in('ticket_id', ticketIds)
+        .in('ticket_id', visibleTicketIds)
         .or('is_internal.is.null,is_internal.eq.false')
         .order('created_at', { ascending: true })
         .limit(2000);
@@ -223,7 +347,6 @@ export async function POST(req: Request) {
               ? 'system'
               : 'customer';
 
-        // Skip noisy raw URLs or internal system boilerplate
         if (sender === 'system' && /^https?:\/\//i.test(textContent)) continue;
 
         const list = repliesByTicket.get(tid) || [];
@@ -237,111 +360,31 @@ export async function POST(req: Request) {
       }
     }
 
-    // Build normalized & PDPA-masked ticket items
-    const allItems: HospitalPortalTicketItem[] = rawTickets.map((row) => {
-      const customer = pickSingle(row.customers);
-      const assignedAgent = pickSingle(row.assigned_agent);
-      const dept = pickSingle(row.department_data);
-
-      const statusGroup = classifyStatusGroup(row.status, row.assigned_agent_id);
-      const impactLevel = normalizeImpactLevel(row.impact_level);
-      const workgroupCategory = normalizeWorkgroupCategory(row.workgroup_category);
-      const closedTimestamp = statusGroup === 'closed' ? row.resolved_at || row.updated_at : null;
-      const ageDays = getTicketAgeDays(row.created_at, closedTimestamp) ?? 0;
-
-      const rawSubject = String(row.subject || '').replace(/^\[Private\]\s*/i, '');
-      const rawDesc = String(row.description || '');
-      const replies = repliesByTicket.get(row.id) || [];
-
+    // 4. Assemble final filtered items
+    const filtered: HospitalPortalTicketItem[] = matchedTickets.map((item) => {
+      const replies = repliesByTicket.get(item.row.id) || [];
       return {
-        id: String(row.id),
-        ticketNo: String(row.ticket_no || row.id.slice(0, 8)),
-        subject: maskSensitivePatientData(rawSubject),
-        description: maskSensitivePatientData(rawDesc),
-        status: String(row.status || 'New'),
-        statusGroup,
-        priority: String(row.priority || 'Medium'),
-        impactLevel,
-        impactDescription: row.impact_description
-          ? maskSensitivePatientData(String(row.impact_description))
-          : null,
-        workgroupCategory,
-        reporterName: String(customer?.full_name || customer?.display_name || 'เจ้าหน้าที่ รพ.'),
-        departmentName: dept?.name ? String(dept.name) : null,
-        assignedAgentName: assignedAgent?.full_name ? String(assignedAgent.full_name) : null,
-        resolutionSummary: row.resolution_summary
-          ? maskSensitivePatientData(String(row.resolution_summary))
-          : null,
-        createdAt: String(row.created_at || new Date().toISOString()),
-        updatedAt: row.updated_at ? String(row.updated_at) : null,
-        resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
-        ageDays,
-        attachments: attachmentsByTicket.get(row.id) || [],
+        id: String(item.row.id),
+        ticketNo: String(item.row.ticket_no || item.row.id.slice(0, 8)),
+        subject: item.subject,
+        description: item.description,
+        status: String(item.row.status || 'New'),
+        statusGroup: item.statusGroup,
+        priority: String(item.row.priority || 'Medium'),
+        impactLevel: item.impactLevel,
+        impactDescription: item.impactDescription,
+        workgroupCategory: item.workgroupCategory,
+        reporterName: item.reporterName,
+        departmentName: item.departmentName,
+        assignedAgentName: item.assignedAgentName,
+        resolutionSummary: item.resolutionSummary,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+        resolvedAt: item.resolvedAt,
+        ageDays: item.ageDays,
+        attachments: attachmentsByTicket.get(item.row.id) || [],
         recentReplies: replies.slice(-6),
       };
-    });
-
-    // Compute overall KPI counts (unfiltered by status tab so KPIs remain accurate)
-    let majorOpen = 0;
-    let minorOpen = 0;
-    let unassigned = 0;
-    let inProgress = 0;
-    let closed30d = 0;
-
-    for (const item of allItems) {
-      if (item.statusGroup === 'closed') {
-        if (isWithinLastDays(item.resolvedAt || item.updatedAt || item.createdAt, 30)) {
-          closed30d += 1;
-        }
-      } else {
-        if (item.impactLevel === 'major') majorOpen += 1;
-        else minorOpen += 1;
-
-        if (item.statusGroup === 'unassigned') unassigned += 1;
-        else inProgress += 1;
-      }
-    }
-
-    // Apply optional server-side filters
-    const statusFilter: HospitalPortalStatusFilter =
-      body.statusFilter === 'closed_30d' || body.statusFilter === 'all'
-        ? body.statusFilter
-        : 'open';
-
-    const startMs = body.startDate ? new Date(`${body.startDate}T00:00:00`).getTime() : null;
-    const endMs = body.endDate ? new Date(`${body.endDate}T23:59:59`).getTime() : null;
-    const searchQuery = (body.search || '').trim().toLowerCase();
-
-    const filtered = allItems.filter((item) => {
-      if (statusFilter === 'open' && item.statusGroup === 'closed') return false;
-      if (
-        statusFilter === 'closed_30d' &&
-        (item.statusGroup !== 'closed' ||
-          !isWithinLastDays(item.resolvedAt || item.updatedAt || item.createdAt, 30))
-      ) {
-        return false;
-      }
-
-      const createdMs = new Date(item.createdAt).getTime();
-      if (startMs && !Number.isNaN(startMs) && createdMs < startMs) return false;
-      if (endMs && !Number.isNaN(endMs) && createdMs > endMs) return false;
-
-      if (searchQuery) {
-        const haystack = [
-          item.ticketNo,
-          item.subject,
-          item.description,
-          item.impactDescription || '',
-          item.reporterName,
-          item.departmentName || '',
-          item.assignedAgentName || '',
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!haystack.includes(searchQuery)) return false;
-      }
-
-      return true;
     });
 
     // Sort: Major first, then oldest first for open work (so aging cases surface on top)
@@ -381,7 +424,7 @@ export async function POST(req: Request) {
         unassigned,
         inProgress,
         closed30d,
-        total: allItems.length,
+        total: rawTickets.length,
       },
       tickets: filtered,
     };

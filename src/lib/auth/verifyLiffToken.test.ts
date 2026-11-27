@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { verifyLiffIdentity } from './verifyLiffToken';
+import { clearVerifiedLiffTokenCache, verifyLiffIdentity } from './verifyLiffToken';
 
 describe('verifyLiffIdentity', () => {
   const originalEnv = { ...process.env };
@@ -7,6 +7,7 @@ describe('verifyLiffIdentity', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearVerifiedLiffTokenCache();
     process.env = { ...originalEnv };
   });
 
@@ -29,6 +30,49 @@ describe('verifyLiffIdentity', () => {
 
     expect(result).toEqual({ lineUserId: 'U_VERIFIED_123', verified: true });
     expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches verified LINE LIFF idToken in memory to avoid repeated LINE verify network round-trips', async () => {
+    process.env.NEXT_PUBLIC_LIFF_ID = '2001234567-AbCdEfGh';
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ sub: 'U_CACHED_USER', exp: futureExp }),
+    } as Response);
+
+    const first = await verifyLiffIdentity({ idToken: 'cached.jwt.token' });
+    const second = await verifyLiffIdentity({ idToken: 'cached.jwt.token' });
+
+    expect(first).toEqual({ lineUserId: 'U_CACHED_USER', verified: true });
+    expect(second).toEqual({ lineUserId: 'U_CACHED_USER', verified: true });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates cached verification entries per channelId (multi-LINE OA safety)', async () => {
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ sub: 'U_MULTI_OA', exp: futureExp }),
+    } as Response);
+
+    await verifyLiffIdentity({ idToken: 'shared.token', liffId: '2001111111-ProjA' });
+    await verifyLiffIdentity({ idToken: 'shared.token', liffId: '2002222222-ProjB' });
+
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache tokens that are about to expire', async () => {
+    process.env.NEXT_PUBLIC_LIFF_ID = '2001234567-AbCdEfGh';
+    const nearlyExpired = Math.floor(Date.now() / 1000) + 10; // within 30s safety buffer
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ sub: 'U_SHORT_LIVED', exp: nearlyExpired }),
+    } as Response);
+
+    await verifyLiffIdentity({ idToken: 'expiring.jwt.token' });
+    await verifyLiffIdentity({ idToken: 'expiring.jwt.token' });
+
+    expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 
   it('rejects when LINE OAuth2 verify endpoint returns non-OK', async () => {
