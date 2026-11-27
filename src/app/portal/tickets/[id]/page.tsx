@@ -1,7 +1,7 @@
 'use client';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable @next/next/no-img-element */
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import {
@@ -44,11 +44,6 @@ const STATUS_LEVELS: Record<string, number> = {
 
 const DEFAULT_ACCENT = '#1D4ED8';
 const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
-
-function isSurveyEligibleStatus(status: unknown) {
-  const s = String(status || '').toLowerCase();
-  return s === 'resolved' || s === 'closed';
-}
 
 function getToneType(status: unknown): 'success' | 'warning' | 'accent' {
   const s = String(status || '').toLowerCase();
@@ -181,10 +176,31 @@ export default function TicketDetailPage() {
       ? `project=${encodeURIComponent(projectConfig.slug)}`
       : '';
   const portalHomeUrl = projectSlugParam ? `/portal?${projectSlugParam}` : '/portal';
-  const buildSurveyRedirectUrl = (tid: string) =>
-    projectSlugParam
-      ? `/portal?${projectSlugParam}&survey_ticket_id=${tid}`
-      : `/portal?survey_ticket_id=${tid}`;
+
+  const isSurveyHandled = (tid: string) => {
+    try {
+      const dismissed = JSON.parse(sessionStorage.getItem('neo_portal_dismissed_surveys') || '[]');
+      if (Array.isArray(dismissed) && dismissed.includes(tid)) return true;
+      const submitted = JSON.parse(localStorage.getItem('neo_portal_submitted_surveys') || '[]');
+      if (Array.isArray(submitted) && submitted.includes(tid)) return true;
+    } catch {
+      // ignore storage restrictions
+    }
+    return false;
+  };
+
+  const persistSurveyFlag = (tid: string, kind: 'dismissed' | 'submitted') => {
+    try {
+      const storage = kind === 'submitted' ? localStorage : sessionStorage;
+      const key =
+        kind === 'submitted' ? 'neo_portal_submitted_surveys' : 'neo_portal_dismissed_surveys';
+      const current = JSON.parse(storage.getItem(key) || '[]');
+      const next = Array.from(new Set([...(Array.isArray(current) ? current : []), tid])).slice(-80);
+      storage.setItem(key, JSON.stringify(next));
+    } catch {
+      // ignore storage restrictions
+    }
+  };
 
   const accentColor =
     projectConfig?.primary_color && HEX_COLOR_PATTERN.test(projectConfig.primary_color.trim())
@@ -242,24 +258,6 @@ export default function TicketDetailPage() {
     ticketStatusRef.current = ticket?.status || null;
   }, [ticket?.status]);
 
-  const loadSurveyState = useCallback(async () => {
-    if (!ticketId) return null;
-
-    const detail = await getPortalTicketDetailAction({
-      ticketId,
-      lineUserId: profile?.userId || null,
-      idToken: getIdToken(),
-    });
-    const survey = detail.survey;
-
-    if (survey.responded) {
-      setHasResponded(true);
-      if (survey.value) setSurveyScore(survey.value);
-    }
-
-    return survey;
-  }, [ticketId, profile?.userId, getIdToken]);
-
   // 1. Fetch initial ticket data once isReady and ticketId are available
   useEffect(() => {
     if (!ticketId || !isReady) return;
@@ -297,8 +295,12 @@ export default function TicketDetailPage() {
         if (detail.survey.responded) {
           setHasResponded(true);
           if (detail.survey.value) setSurveyScore(detail.survey.value);
-        } else if (isSurveyEligibleStatus(ticketData.status)) {
-          router.push(buildSurveyRedirectUrl(ticketId));
+          persistSurveyFlag(ticketId, 'submitted');
+        } else if (
+          String(ticketData.status || '').toLowerCase() === 'resolved' &&
+          !isSurveyHandled(ticketId)
+        ) {
+          setShowSurvey(true);
         }
       } catch (err: any) {
         console.error('Error fetching ticket:', err);
@@ -314,7 +316,7 @@ export default function TicketDetailPage() {
       setConversationId(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isReady, profile?.userId, ticketId, loadSurveyState]);
+  }, [isReady, profile?.userId, ticketId]);
 
   // 2. Stable Supabase Realtime subscription — depends ONLY on ticketId
   // FIX #2 & #4: Channel is created once per ticketId and never torn down due to conversationId change.
@@ -432,8 +434,12 @@ export default function TicketDetailPage() {
           .eq('ticket_id', ticketId)
           .order('created_at', { ascending: false })
           .then(({ data }: any) => { if (data) setLogs(data); });
-        if (isSurveyEligibleStatus(nextTicket?.status) && !hasRespondedRef.current) {
-          router.push(buildSurveyRedirectUrl(ticketId));
+        if (
+          String(nextTicket?.status || '').toLowerCase() === 'resolved' &&
+          !hasRespondedRef.current &&
+          !isSurveyHandled(ticketId)
+        ) {
+          setShowSurvey(true);
         }
       })
 
@@ -445,14 +451,20 @@ export default function TicketDetailPage() {
         filter: `ticket_id=eq.${ticketId}`,
       }, (payload: any) => {
         const nextSurvey = payload.new;
-        const value = nextSurvey?.score || nextSurvey?.rating || 0;
-        const responded = Boolean(nextSurvey?.responded_at || value);
+        const value = nextSurvey?.score || 0;
+        const responded = Boolean(nextSurvey?.responded_at || value > 0);
         if (responded) {
           setHasResponded(true);
           if (value) setSurveyScore(value);
+          persistSurveyFlag(ticketId, 'submitted');
+          setShowSurvey(false);
           return;
         }
-        if (!hasRespondedRef.current && isSurveyEligibleStatus(ticketStatusRef.current || payload.old?.status)) {
+        if (
+          !hasRespondedRef.current &&
+          !isSurveyHandled(ticketId) &&
+          String(ticketStatusRef.current || payload.old?.status || '').toLowerCase() === 'resolved'
+        ) {
           setShowSurvey(true);
         }
       })
@@ -511,23 +523,6 @@ export default function TicketDetailPage() {
     });
     return () => window.cancelAnimationFrame(frame);
   }, [messages]);
-
-  useEffect(() => {
-    if (!ticketId) return;
-    void loadSurveyState();
-  }, [loadSurveyState, ticketId]);
-
-  useEffect(() => {
-    if (isSurveyEligibleStatus(ticket?.status) && !hasResponded && ticketId) {
-      const targetUrl = projectSlugParam
-        ? `/portal?${projectSlugParam}&survey_ticket_id=${ticketId}`
-        : `/portal?survey_ticket_id=${ticketId}`;
-      const timer = setTimeout(() => {
-        router.push(targetUrl);
-      }, 1500);
-      return () => clearTimeout(timer);
-    }
-  }, [ticket?.status, hasResponded, ticketId, projectSlugParam, router]);
 
   const handleEditExistingImage = (url: string) => {
     setViewingImage(url);
@@ -700,6 +695,7 @@ export default function TicketDetailPage() {
       if (!result.success) {
         if (result.alreadySubmitted) {
           setHasResponded(true);
+          persistSurveyFlag(ticketId, 'submitted');
           setShowSurvey(false);
           return;
         }
@@ -707,7 +703,8 @@ export default function TicketDetailPage() {
       }
       setHasResponded(true);
       setSurveyScore(surveyValue);
-      setTimeout(() => setShowSurvey(false), 2000);
+      persistSurveyFlag(ticketId, 'submitted');
+      setTimeout(() => setShowSurvey(false), 1800);
     } catch (err: any) {
       alert('ไม่สามารถบันทึกการประเมินได้: ' + err.message);
     } finally {
@@ -828,7 +825,10 @@ export default function TicketDetailPage() {
                   <button
                     type="button"
                     className={styles.surveySkipBtn}
-                    onClick={() => setShowSurvey(false)}
+                    onClick={() => {
+                      if (ticketId) persistSurveyFlag(ticketId, 'dismissed');
+                      setShowSurvey(false);
+                    }}
                   >
                     ข้ามก่อน
                   </button>

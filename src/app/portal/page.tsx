@@ -4,7 +4,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useLiff, canUseMockLogin } from '@/hooks/useLiff';
 import { supabase } from '@/lib/supabase';
-import { getPortalBootstrapAction, submitSurveyAction } from '@/app/actions/portalActions';
+import {
+  getPortalBootstrapAction,
+  getSurveyTicketAction,
+  submitSurveyAction,
+} from '@/app/actions/portalActions';
 import {
   MessageSquare,
   Check,
@@ -306,64 +310,72 @@ export default function PortalPage() {
   const customerDataRef = useRef<any>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef(false);
+  const dismissedSurveyIdsRef = useRef<Set<string>>(new Set());
+  const submittedSurveyIdsRef = useRef<Set<string>>(new Set());
 
-  const refreshPendingSurvey = useCallback(
-    async (customerId: string, knownTickets?: any[]) => {
-      const resolvedTickets =
-        (knownTickets || [])
-          .filter((ticket) => isSurveyEligibleStatus(ticket.status))
-          .sort(
-            (left, right) =>
-              new Date(right.resolved_at || right.created_at).getTime() -
-              new Date(left.resolved_at || left.created_at).getTime()
-          );
-
-      const candidates =
-        resolvedTickets.length > 0
-          ? resolvedTickets
-          : (
-              await supabase
-                .from('tickets')
-                .select('id, ticket_no, subject, status, created_at, resolved_at')
-                .eq('customer_id', customerId)
-                .in('status', ['Resolved', 'Closed'])
-                .order('resolved_at', { ascending: false, nullsFirst: false })
-                .limit(10)
-            ).data || [];
-
-      if (candidates.length === 0) {
-        setPendingSurveyTicket(null);
-        setShowSurvey(false);
-        return;
+  // Hydrate dismissed / submitted survey IDs from browser storage so skipped or rated tickets never re-pop
+  useEffect(() => {
+    try {
+      const dismissedRaw = sessionStorage.getItem('neo_portal_dismissed_surveys');
+      if (dismissedRaw) {
+        const parsed = JSON.parse(dismissedRaw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((id) => dismissedSurveyIdsRef.current.add(String(id)));
+        }
       }
+      const submittedRaw = localStorage.getItem('neo_portal_submitted_surveys');
+      if (submittedRaw) {
+        const parsed = JSON.parse(submittedRaw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((id) => submittedSurveyIdsRef.current.add(String(id)));
+        }
+      }
+    } catch {
+      // Ignore storage errors in restricted webviews
+    }
+  }, []);
 
-      const candidateIds = candidates.map((ticket) => ticket.id);
-      const { data: surveyRows } = await supabase
-        .from('csat_surveys')
-        .select('ticket_id, score, rating, responded_at')
-        .in('ticket_id', candidateIds);
-
-      const surveyByTicketId = new Map(
-        (surveyRows || []).map((row) => [row.ticket_id, row])
+  const markSurveyDismissed = useCallback((ticketId: string) => {
+    if (!ticketId) return;
+    dismissedSurveyIdsRef.current.add(ticketId);
+    try {
+      sessionStorage.setItem(
+        'neo_portal_dismissed_surveys',
+        JSON.stringify(Array.from(dismissedSurveyIdsRef.current).slice(-50))
       );
+    } catch {
+      // ignore
+    }
+  }, []);
 
-      const pendingTicket =
-        candidates.find((ticket) => {
-          const survey = surveyByTicketId.get(ticket.id);
-          const hasScore = Boolean(survey?.score || survey?.rating);
-          return !survey || (!survey.responded_at && !hasScore);
-        }) || null;
+  const markSurveySubmitted = useCallback((ticketId: string) => {
+    if (!ticketId) return;
+    submittedSurveyIdsRef.current.add(ticketId);
+    dismissedSurveyIdsRef.current.add(ticketId);
+    try {
+      localStorage.setItem(
+        'neo_portal_submitted_surveys',
+        JSON.stringify(Array.from(submittedSurveyIdsRef.current).slice(-100))
+      );
+    } catch {
+      // ignore
+    }
+  }, []);
 
-      setPendingSurveyTicket(pendingTicket);
-      setShowSurvey(Boolean(pendingTicket));
-      if (!pendingTicket) {
-        setSurveyValue(0);
-        setSurveyHover(0);
-        setSurveyComment('');
-      }
-    },
-    []
-  );
+  const applyPendingSurveyCandidate = useCallback((candidate: any | null) => {
+    const candidateId = candidate?.id ? String(candidate.id) : null;
+    if (
+      !candidateId ||
+      dismissedSurveyIdsRef.current.has(candidateId) ||
+      submittedSurveyIdsRef.current.has(candidateId)
+    ) {
+      setPendingSurveyTicket(null);
+      setShowSurvey(false);
+      return;
+    }
+    setPendingSurveyTicket(candidate);
+    setShowSurvey(true);
+  }, []);
 
   // FIX #1: fetchTickets only re-queries customers on first load (cached in ref)
   // FIX #3: reads historyPageRef.current and debouncedSearchQueryRef.current instead of states to keep callback stable
@@ -404,14 +416,14 @@ export default function PortalPage() {
       setActiveTickets(bootstrap.activeTickets);
       setPastTickets(bootstrap.pastTickets);
       setTotalHistory(bootstrap.totalHistory);
-      void refreshPendingSurvey(customer.id, [...bootstrap.activeTickets, ...bootstrap.pastTickets]);
+      applyPendingSurveyCandidate(bootstrap.pendingSurveyTicket || null);
     } catch (err) {
       console.error('Portal Fetch Error:', err);
     } finally {
       inFlightRef.current = false;
       setFetching(false);
     }
-  }, [profile?.userId, idToken, realProjectId, projectConfig?.slug, refreshPendingSurvey]);
+  }, [profile?.userId, idToken, realProjectId, projectConfig?.slug, applyPendingSurveyCandidate]);
   // NOTE: historyPage/debouncedSearchQuery intentionally excluded — read via refs to keep callback stable
 
   // Trigger re-fetch when historyPage or debouncedSearchQuery changes (without recreating fetchTickets)
@@ -450,7 +462,7 @@ export default function PortalPage() {
     };
   }, [fetchTickets, profile?.userId]);
 
-  // Trigger CSAT survey directly if redirected with survey_ticket_id query parameter
+  // Trigger CSAT survey directly if redirected with survey_ticket_id query parameter (via server action)
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -458,26 +470,24 @@ export default function PortalPage() {
     const surveyTicketId = params.get('survey_ticket_id');
     if (!surveyTicketId) return;
 
+    // Immediately clean URL query param so refresh/focus never re-triggers it
+    const cleanedUrl = new URL(window.location.href);
+    cleanedUrl.searchParams.delete('survey_ticket_id');
+    window.history.replaceState({}, '', cleanedUrl.toString());
+
     const checkDirectSurvey = async () => {
       try {
-        const { data: ticketData } = await supabase
-          .from('tickets')
-          .select('id, ticket_no, subject, status, created_at, resolved_at')
-          .eq('id', surveyTicketId)
-          .maybeSingle();
-
-        if (ticketData && isSurveyEligibleStatus(ticketData.status)) {
-          const { data: surveyRow } = await supabase
-            .from('csat_surveys')
-            .select('score, rating, responded_at')
-            .eq('ticket_id', surveyTicketId)
-            .maybeSingle();
-
-          const hasScore = Boolean(surveyRow?.score || surveyRow?.rating);
-          if (!surveyRow || (!surveyRow.responded_at && !hasScore)) {
-            setPendingSurveyTicket(ticketData);
-            setShowSurvey(true);
-          }
+        if (submittedSurveyIdsRef.current.has(surveyTicketId)) return;
+        const result = await getSurveyTicketAction(surveyTicketId);
+        if (
+          result.ticket &&
+          !result.alreadySubmitted &&
+          isSurveyEligibleStatus(result.ticket.status)
+        ) {
+          setPendingSurveyTicket(result.ticket);
+          setShowSurvey(true);
+        } else if (result.alreadySubmitted) {
+          markSurveySubmitted(surveyTicketId);
         }
       } catch (err) {
         console.error('Failed to check direct survey ticket:', err);
@@ -485,7 +495,7 @@ export default function PortalPage() {
     };
 
     void checkDirectSurvey();
-  }, []);
+  }, [markSurveySubmitted]);
 
   // FIX #3: Realtime subscription depends only on customerId (stable), NOT historyPage
   useEffect(() => {
@@ -505,9 +515,6 @@ export default function PortalPage() {
         }
         refreshTimerRef.current = setTimeout(() => {
           void fetchTickets(true);
-          setTimeout(() => {
-            void refreshPendingSurvey(customerId);
-          }, 500);
         }, 350);
       })
       .subscribe((status) => {
@@ -560,13 +567,15 @@ export default function PortalPage() {
 
   const handleSubmitSurvey = useCallback(async () => {
     if (!pendingSurveyTicket?.id || surveyValue === 0) return;
+    const submittedId = String(pendingSurveyTicket.id);
     setSubmittingSurvey(true);
     try {
-      const result = await submitSurveyAction(pendingSurveyTicket.id, surveyValue, surveyComment);
+      const result = await submitSurveyAction(submittedId, surveyValue, surveyComment);
       if (!result.success && !result.alreadySubmitted) {
         throw new Error(result.error || 'ไม่สามารถบันทึกการประเมินได้');
       }
 
+      markSurveySubmitted(submittedId);
       setShowSurvey(false);
       setPendingSurveyTicket(null);
       setSurveyValue(0);
@@ -578,7 +587,7 @@ export default function PortalPage() {
     } finally {
       setSubmittingSurvey(false);
     }
-  }, [pendingSurveyTicket, surveyValue, surveyComment, fetchTickets]);
+  }, [pendingSurveyTicket, surveyValue, surveyComment, fetchTickets, markSurveySubmitted]);
 
 
   const accentStyle = projectConfig?.primary_color
@@ -652,6 +661,9 @@ export default function PortalPage() {
           setSurveyHover={setSurveyHover}
           setSurveyComment={setSurveyComment}
           setShowSurvey={(show) => {
+            if (!show && pendingSurveyTicket?.id) {
+              markSurveyDismissed(String(pendingSurveyTicket.id));
+            }
             setShowSurvey(show);
             if (!show && typeof window !== 'undefined') {
               const url = new URL(window.location.href);

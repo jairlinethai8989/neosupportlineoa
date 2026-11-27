@@ -203,7 +203,7 @@ export async function createPortalTicketAction(input: {
 
   const preview = description.length > 140 ? `${description.slice(0, 140)}...` : description;
   const projectLabel = project?.name ? `[${project.name}] ` : '';
-  const impactTag = impactLevel === 'major' ? '🔴 [เรื่องหลัก - กระทบผู้ป่วย] ' : '';
+  const impactTag = impactLevel === 'major' ? '🔴 [ด่วน / เรื่องหลัก] ' : '';
   void notifyStaffGroupIfConfigured(
     `🆕 ${impactTag}${projectLabel}ใบงานใหม่ #${ticketNo}\n` +
     `หน่วยงาน: ${orgName}\n` +
@@ -370,10 +370,15 @@ export async function getSurveyTicketAction(ticketId: string) {
       .maybeSingle(),
   ]);
 
+  const existingScore = typeof existingSurvey?.score === 'number' ? existingSurvey.score : null;
+  const alreadySubmitted = Boolean(
+    existingSurvey?.responded_at || (existingScore !== null && existingScore > 0)
+  );
+
   return {
     ticket: ticket || null,
-    alreadySubmitted: Boolean(existingSurvey?.responded_at),
-    existingScore: typeof existingSurvey?.score === 'number' ? existingSurvey.score : null,
+    alreadySubmitted,
+    existingScore,
   };
 }
 
@@ -591,18 +596,17 @@ export async function getPortalTicketDetailAction(input: {
         .order('created_at', { ascending: false }),
       supabaseAdmin
         .from('csat_surveys')
-        .select('score, rating, responded_at')
+        .select('score, responded_at')
         .eq('ticket_id', input.ticketId)
         .maybeSingle(),
     ]);
 
     const sData = surveyRes.data as {
       score?: number | null;
-      rating?: number | null;
       responded_at?: string | null;
     } | null;
-    const sValue = sData?.score || sData?.rating || 0;
-    const sResponded = Boolean(sData?.responded_at || sValue);
+    const sValue = typeof sData?.score === 'number' ? sData.score : 0;
+    const sResponded = Boolean(sData?.responded_at || sValue > 0);
 
     return {
       ticket: ticketData as Record<string, unknown>,
@@ -837,6 +841,7 @@ export async function getPortalBootstrapAction(input: {
   activeTickets: Record<string, unknown>[];
   pastTickets: Record<string, unknown>[];
   totalHistory: number;
+  pendingSurveyTicket: Record<string, unknown> | null;
   error?: string;
 }> {
   try {
@@ -868,6 +873,7 @@ export async function getPortalBootstrapAction(input: {
         activeTickets: [],
         pastTickets: [],
         totalHistory: 0,
+        pendingSurveyTicket: null,
         error: custError.message,
       };
     }
@@ -878,6 +884,7 @@ export async function getPortalBootstrapAction(input: {
         activeTickets: [],
         pastTickets: [],
         totalHistory: 0,
+        pendingSurveyTicket: null,
       };
     }
 
@@ -897,7 +904,7 @@ export async function getPortalBootstrapAction(input: {
       pastQuery = pastQuery.or(`ticket_no.ilike.%${cleanQuery}%,subject.ilike.%${cleanQuery}%`);
     }
 
-    const [activeRes, pastRes] = await Promise.all([
+    const [activeRes, pastRes, recentResolvedRes] = await Promise.all([
       supabaseAdmin
         .from('tickets')
         .select('id, ticket_no, subject, status, created_at, resolved_at')
@@ -905,13 +912,53 @@ export async function getPortalBootstrapAction(input: {
         .not('status', 'in', '("Resolved","Closed","Canceled","resolved","closed","canceled")')
         .order('created_at', { ascending: false }),
       pastQuery.order('created_at', { ascending: false }).range(from, to),
+      // Only consider tickets currently in 'Resolved' status (awaiting customer CSAT)
+      // Once rated, submitSurveyAction marks them 'Closed' + sets csat_surveys.responded_at.
+      supabaseAdmin
+        .from('tickets')
+        .select('id, ticket_no, subject, status, created_at, resolved_at')
+        .eq('customer_id', customer.id)
+        .in('status', ['Resolved', 'resolved'])
+        .order('resolved_at', { ascending: false, nullsFirst: false })
+        .limit(5),
     ]);
+
+    let pendingSurveyTicket: Record<string, unknown> | null = null;
+    const resolvedCandidates = (recentResolvedRes.data || []) as Array<{
+      id: string;
+      ticket_no?: string | null;
+      subject?: string | null;
+      status?: string | null;
+      created_at?: string | null;
+      resolved_at?: string | null;
+    }>;
+
+    if (resolvedCandidates.length > 0) {
+      const candidateIds = resolvedCandidates.map((t) => t.id);
+      const { data: surveyRows, error: surveyErr } = await supabaseAdmin
+        .from('csat_surveys')
+        .select('ticket_id, score, responded_at')
+        .in('ticket_id', candidateIds);
+
+      if (!surveyErr) {
+        const surveyByTicketId = new Map(
+          (surveyRows || []).map((row) => [String(row.ticket_id), row])
+        );
+        const unrated = resolvedCandidates.find((ticket) => {
+          const survey = surveyByTicketId.get(ticket.id);
+          const hasScore = typeof survey?.score === 'number' && survey.score > 0;
+          return !survey || (!survey.responded_at && !hasScore);
+        });
+        pendingSurveyTicket = (unrated as Record<string, unknown>) || null;
+      }
+    }
 
     return {
       customer: customer as Record<string, unknown>,
       activeTickets: (activeRes.data || []) as Record<string, unknown>[],
       pastTickets: (pastRes.data || []) as Record<string, unknown>[],
       totalHistory: pastRes.count || 0,
+      pendingSurveyTicket,
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to load portal data';
@@ -920,6 +967,7 @@ export async function getPortalBootstrapAction(input: {
       activeTickets: [],
       pastTickets: [],
       totalHistory: 0,
+      pendingSurveyTicket: null,
       error: message,
     };
   }

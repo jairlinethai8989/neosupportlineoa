@@ -1,6 +1,6 @@
 'use client';
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import clsx from 'clsx';
 import { useLiff } from '@/hooks/useLiff';
@@ -16,14 +16,25 @@ import {
 } from 'lucide-react';
 import { compressImage } from '@/lib/utils/imageCompression';
 import { createPortalTicketAction, getPortalBootstrapAction } from '@/app/actions/portalActions';
-import {
-  WORKGROUP_CATEGORIES,
-  type TicketImpactLevel,
-  type TicketWorkgroupCategory,
-} from '@/lib/tickets/triage';
+import type { TicketImpactLevel } from '@/lib/tickets/triage';
 import styles from '../portal.module.css';
 
 const ChatAttachmentModal = React.lazy(() => import('@/components/chat/ChatAttachmentModal'));
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise
+      .then((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
 
 export default function CreateTicketPage() {
   const router = useRouter();
@@ -36,11 +47,8 @@ export default function CreateTicketPage() {
     projectConfig?.id && projectConfig.id !== 'default-env-fallback' ? projectConfig.id : null;
 
   const [subject, setSubject] = useState('');
+  const [urgency, setUrgency] = useState<'normal' | 'urgent'>('normal');
   const [description, setDescription] = useState('');
-  const [impactLevel, setImpactLevel] = useState<TicketImpactLevel>('minor');
-  const [impactDescription, setImpactDescription] = useState('');
-  const [workgroupCategory, setWorkgroupCategory] =
-    useState<TicketWorkgroupCategory>('uncategorized');
   const [subjectTypes, setSubjectTypes] = useState<string[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [isAttachOpen, setIsAttachOpen] = useState(false);
@@ -50,29 +58,58 @@ export default function CreateTicketPage() {
   const [customerData, setCustomerData] = useState<any>(null);
   const [checking, setChecking] = useState(true);
 
+  const checkedKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!profile?.userId || !projectConfig) return;
 
-    async function checkCustomer() {
-      const bootstrap = await getPortalBootstrapAction({
-        lineUserId: profile?.userId,
-        idToken: getIdToken(),
-        projectId: realProjectId,
-        projectSlug: projectConfig?.slug || null,
-      });
-      const customer = bootstrap.customer as any;
+    const checkKey = `${profile.userId}:${realProjectId || 'default'}`;
+    if (checkedKeyRef.current === checkKey) return;
+    checkedKeyRef.current = checkKey;
 
-      if (!customer || !customer.organization_id) {
-        router.push(`/portal${projectQuery}`);
-      } else {
-        setCustomerData(customer);
-        const subjects = projectSubjectTypes || [];
-        setSubjectTypes(subjects.length > 0 ? subjects : ['ลบ', 'แก้ไขออเดอร์', 'แจ้ง error', 'เรื่องอื่นๆ']);
+    let cancelled = false;
+    async function checkCustomer() {
+      try {
+        const bootstrap = await getPortalBootstrapAction({
+          lineUserId: profile?.userId,
+          idToken: getIdToken(),
+          projectId: realProjectId,
+          projectSlug: projectConfig?.slug || null,
+        });
+        if (cancelled) return;
+
+        const customer = bootstrap.customer as any;
+        if (!customer || !customer.organization_id) {
+          router.push(`/portal${projectQuery}`);
+        } else {
+          setCustomerData(customer);
+          const subjects = projectSubjectTypes || [];
+          setSubjectTypes(
+            subjects.length > 0 ? subjects : ['ลบ', 'แก้ไขออเดอร์', 'แจ้ง error', 'เรื่องอื่นๆ']
+          );
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Portal create bootstrap error:', err);
+          setError('ไม่สามารถตรวจสอบข้อมูลผู้ใช้งานได้ กรุณาลองใหม่อีกครั้ง');
+        }
+      } finally {
+        if (!cancelled) setChecking(false);
       }
-      setChecking(false);
     }
-    checkCustomer();
+    void checkCustomer();
+
+    return () => {
+      cancelled = true;
+    };
   }, [profile?.userId, getIdToken, projectConfig, projectQuery, projectSubjectTypes, realProjectId, router]);
+
+  // Keep subject options in sync if projectSubjectTypes finishes updating after initial check
+  useEffect(() => {
+    if (projectSubjectTypes && projectSubjectTypes.length > 0) {
+      setSubjectTypes(projectSubjectTypes);
+    }
+  }, [projectSubjectTypes]);
 
   const accentStyle = projectConfig?.primary_color
     ? ({ '--portal-accent': projectConfig.primary_color } as React.CSSProperties)
@@ -99,7 +136,7 @@ export default function CreateTicketPage() {
       return;
     }
     if (!description.trim()) {
-      setError('กรุณาระบุรายละเอียดเพิ่มเติม');
+      setError('กรุณาระบุรายละเอียดปัญหา');
       return;
     }
 
@@ -110,25 +147,34 @@ export default function CreateTicketPage() {
       let attachmentUrl: string | null = null;
       if (file) {
         let fileToUpload: File | Blob = file;
-        let contentType = file.type;
+        let contentType = file.type || 'image/jpeg';
         let ext = file.name.split('.').pop() || 'jpg';
 
         if (contentType.startsWith('image/')) {
           try {
-            const compressed = await compressImage(file, { quality: 0.8 });
+            const compressed = await withTimeout(
+              compressImage(file, { quality: 0.8 }),
+              6000,
+              'บีบอัดรูปภาพใช้เวลานานเกินไป'
+            );
             fileToUpload = compressed;
-            contentType = 'image/webp';
-            ext = 'webp';
+            contentType = compressed.type || 'image/webp';
+            ext = contentType === 'image/jpeg' ? 'jpg' : 'webp';
           } catch (err) {
-            console.error('Portal create compression failed:', err);
+            console.warn('Portal create compression skipped, uploading original file:', err);
           }
         }
 
         const fileName = `portal_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
-        const { error: uploadError } = await supabase.storage
-          .from('chat_media')
-          .upload(fileName, fileToUpload, { contentType });
-        if (!uploadError) {
+        const { error: uploadError } = await withTimeout(
+          supabase.storage.from('chat_media').upload(fileName, fileToUpload, { contentType }),
+          15000,
+          'อัปโหลดรูปภาพหมดเวลา กรุณาลองใหม่อีกครั้ง'
+        );
+
+        if (uploadError) {
+          console.warn('Portal attachment upload failed:', uploadError);
+        } else {
           const {
             data: { publicUrl },
           } = supabase.storage.from('chat_media').getPublicUrl(fileName);
@@ -136,22 +182,32 @@ export default function CreateTicketPage() {
         }
       }
 
-      const { ticket: createdTicket } = await createPortalTicketAction({
-        lineUserId: profile?.userId || null,
-        idToken: getIdToken(),
-        projectId: realProjectId,
-        projectSlug: projectConfig?.slug || null,
-        subject: subject.trim(),
-        description: description.trim(),
-        attachmentUrl,
-        impactLevel,
-        impactDescription: impactDescription.trim() || null,
-        workgroupCategory,
-      });
+      const impactLevel: TicketImpactLevel = urgency === 'urgent' ? 'major' : 'minor';
+
+      const { ticket: createdTicket } = await withTimeout(
+        createPortalTicketAction({
+          lineUserId: profile?.userId || null,
+          idToken: getIdToken(),
+          projectId: realProjectId,
+          projectSlug: projectConfig?.slug || null,
+          subject: subject.trim(),
+          description: description.trim(),
+          attachmentUrl,
+          impactLevel,
+          impactDescription: null,
+          workgroupCategory: 'uncategorized',
+        }),
+        25000,
+        'การส่งใบแจ้งงานใช้เวลานานเกินไป กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง'
+      );
+
+      if (!createdTicket?.id) {
+        throw new Error('ไม่สามารถสร้างใบงานได้ กรุณาลองใหม่อีกครั้ง');
+      }
 
       router.replace(`/portal/tickets/${createdTicket.id}${projectQuery}`);
     } catch (err: any) {
-      setError(err.message);
+      setError(err?.message || 'ไม่สามารถส่งใบแจ้งงานได้ กรุณาลองใหม่อีกครั้ง');
       setSubmitting(false);
     }
   };
@@ -182,6 +238,7 @@ export default function CreateTicketPage() {
           </div>
         )}
 
+        {/* Step 1: Subject + 1.1 Urgency */}
         <section className={styles.card} aria-labelledby="step-subject-title">
           <div className={styles.formStepHead}>
             <span className={styles.formStepNo} aria-hidden="true">
@@ -194,7 +251,7 @@ export default function CreateTicketPage() {
 
           <div className={styles.field}>
             <label htmlFor="ticket-subject" className={styles.label}>
-              หัวข้อที่ต้องการแจ้ง<span className={styles.required}>*</span>
+              หัวข้อปัญหา<span className={styles.required}>*</span>
             </label>
             <select
               id="ticket-subject"
@@ -208,7 +265,7 @@ export default function CreateTicketPage() {
               className={clsx(styles.select, subjectInvalid && styles.invalid)}
               required
             >
-              <option value="">เลือกหัวข้อ...</option>
+              <option value="">เลือกหัวข้อปัญหา...</option>
               {subjectTypes.map((t, idx) => (
                 <option key={idx} value={t}>
                   {t}
@@ -218,91 +275,83 @@ export default function CreateTicketPage() {
           </div>
 
           <div className={styles.field} style={{ marginTop: '14px' }}>
-            <span className={styles.label}>ระดับความเร่งด่วน / ผลกระทบ</span>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }} role="radiogroup" aria-label="ระดับผลกระทบ">
+            <span className={styles.label}>ระดับความเร่งด่วน</span>
+            <div
+              style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}
+              role="radiogroup"
+              aria-label="ระดับความเร่งด่วน"
+            >
               <button
                 type="button"
                 role="radio"
-                aria-checked={impactLevel === 'major'}
-                onClick={() => setImpactLevel('major')}
+                aria-checked={urgency === 'normal'}
+                onClick={() => setUrgency('normal')}
                 style={{
-                  textAlign: 'left',
+                  minHeight: '46px',
                   padding: '10px 12px',
                   borderRadius: '10px',
-                  border: impactLevel === 'major' ? '2px solid #dc2626' : '1px solid var(--color-border, #d0d7de)',
-                  background: impactLevel === 'major' ? 'rgba(220, 38, 38, 0.1)' : 'transparent',
+                  border:
+                    urgency === 'normal'
+                      ? '2px solid var(--pt-accent, #1d4ed8)'
+                      : '1px solid var(--pt-border-strong, #cbd5e1)',
+                  background:
+                    urgency === 'normal'
+                      ? 'var(--pt-accent-soft, rgba(29, 78, 216, 0.09))'
+                      : 'var(--pt-surface, #ffffff)',
+                  color:
+                    urgency === 'normal'
+                      ? 'var(--pt-accent, #1d4ed8)'
+                      : 'var(--pt-text, #0f172a)',
+                  fontWeight: 700,
+                  fontSize: '15px',
                   cursor: 'pointer',
+                  fontFamily: 'inherit',
                 }}
               >
-                <div style={{ fontWeight: 700, fontSize: '13px', color: '#dc2626' }}>🔴 เรื่องหลัก (ทำก่อน)</div>
-                <div style={{ fontSize: '11px', opacity: 0.8, marginTop: '2px' }}>ส่งผลต่อผู้ป่วย / งานหยุดชะงัก</div>
+                ปกติ
               </button>
               <button
                 type="button"
                 role="radio"
-                aria-checked={impactLevel === 'minor'}
-                onClick={() => setImpactLevel('minor')}
+                aria-checked={urgency === 'urgent'}
+                onClick={() => setUrgency('urgent')}
                 style={{
-                  textAlign: 'left',
+                  minHeight: '46px',
                   padding: '10px 12px',
                   borderRadius: '10px',
-                  border: impactLevel === 'minor' ? '2px solid #0066ff' : '1px solid var(--color-border, #d0d7de)',
-                  background: impactLevel === 'minor' ? 'rgba(0, 102, 255, 0.08)' : 'transparent',
+                  border:
+                    urgency === 'urgent'
+                      ? '2px solid #dc2626'
+                      : '1px solid var(--pt-border-strong, #cbd5e1)',
+                  background:
+                    urgency === 'urgent' ? '#fef2f2' : 'var(--pt-surface, #ffffff)',
+                  color: urgency === 'urgent' ? '#dc2626' : 'var(--pt-text, #0f172a)',
+                  fontWeight: 700,
+                  fontSize: '15px',
                   cursor: 'pointer',
+                  fontFamily: 'inherit',
                 }}
               >
-                <div style={{ fontWeight: 700, fontSize: '13px', color: '#0066ff' }}>🔵 เรื่องรอง</div>
-                <div style={{ fontSize: '11px', opacity: 0.8, marginTop: '2px' }}>กระทบเจ้าหน้าที่ ระบบหลักยังใช้ได้</div>
+                ด่วน
               </button>
             </div>
           </div>
-
-          <div className={styles.field} style={{ marginTop: '14px' }}>
-            <label htmlFor="ticket-workgroup" className={styles.label}>
-              หมวดหมู่กลุ่มงาน (ถ้าทราบ)
-            </label>
-            <select
-              id="ticket-workgroup"
-              value={workgroupCategory}
-              onChange={(e) => setWorkgroupCategory(e.target.value as TicketWorkgroupCategory)}
-              className={styles.select}
-            >
-              {WORKGROUP_CATEGORIES.map((wg) => (
-                <option key={wg.id} value={wg.id}>
-                  {wg.labelTh} — {wg.descriptionTh}
-                </option>
-              ))}
-            </select>
-          </div>
         </section>
 
+        {/* Step 2: Problem Details */}
         <section className={styles.card} aria-labelledby="step-detail-title">
           <div className={styles.formStepHead}>
             <span className={styles.formStepNo} aria-hidden="true">
               2
             </span>
             <h2 id="step-detail-title" className={styles.formStepTitle}>
-              ระบุรายละเอียดของปัญหา
+              รายละเอียดปัญหา
             </h2>
-          </div>
-
-          <div className={styles.field} style={{ marginBottom: '12px' }}>
-            <label htmlFor="ticket-impact-desc" className={styles.label}>
-              ผลกระทบหน้างาน (สั้นๆ เช่น กระทบผู้ป่วยหรือต้องทำงานซ้ำอย่างไร)
-            </label>
-            <input
-              id="ticket-impact-desc"
-              type="text"
-              value={impactDescription}
-              onChange={(e) => setImpactDescription(e.target.value)}
-              placeholder="เช่น เจ้าหน้าที่ต้องคีย์ข้อมูลซ้ำ หรือไม่สามารถพิมพ์ใบสั่งยาได้"
-              className={styles.select}
-            />
           </div>
 
           <div className={styles.field}>
             <label htmlFor="ticket-description" className={styles.label}>
-              รายละเอียดเพิ่มเติม<span className={styles.required}>*</span>
+              รายละเอียดปัญหา<span className={styles.required}>*</span>
             </label>
             <textarea
               id="ticket-description"
@@ -320,13 +369,14 @@ export default function CreateTicketPage() {
           </div>
         </section>
 
+        {/* Step 3: Attach Image (optional) */}
         <section className={styles.card} aria-labelledby="step-attach-title">
           <div className={styles.formStepHead}>
             <span className={styles.formStepNo} aria-hidden="true">
               3
             </span>
             <h2 id="step-attach-title" className={styles.formStepTitle}>
-              แนบรูปภาพหรือไฟล์ประกอบ (ถ้ามี)
+              แนบรูปภาพ (ถ้ามี)
             </h2>
           </div>
 
@@ -337,7 +387,7 @@ export default function CreateTicketPage() {
               className={clsx(styles.attachBtn, file && styles.attachBtnDone)}
             >
               {file ? <CheckCircle size={20} aria-hidden="true" /> : <Camera size={20} aria-hidden="true" />}
-              <span>{file ? `แนบหลักฐานแล้ว: ${file.name}` : 'ถ่ายรูป หรือ แนบไฟล์ประกอบ'}</span>
+              <span>{file ? `แนบรูปภาพแล้ว: ${file.name}` : 'ถ่ายรูป หรือ เลือกรูปภาพ'}</span>
             </button>
             {file && (
               <button
@@ -346,7 +396,7 @@ export default function CreateTicketPage() {
                 className={clsx(styles.btn, styles.btnSecondary)}
               >
                 <X size={18} aria-hidden="true" />
-                ลบไฟล์ที่แนบ
+                ลบรูปภาพที่แนบ
               </button>
             )}
           </div>

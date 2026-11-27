@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import liff from '@line/liff';
 import { syncLiffCustomerProfileAction } from '@/app/actions/portalActions';
 import type { ProjectPublicConfig } from '@/types/project';
@@ -39,6 +39,12 @@ export function useLiff(explicitProjectSlug?: string | null) {
   const [projectConfig, setProjectConfig] = useState<ProjectPublicConfig | null>(null);
   const [projectOrganizations, setProjectOrganizations] = useState<PortalOrgOption[]>([]);
   const [projectSubjectTypes, setProjectSubjectTypes] = useState<string[]>([]);
+  const idTokenRef = useRef<string | null>(null);
+  const syncedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    idTokenRef.current = idToken;
+  }, [idToken]);
 
   useEffect(() => {
     if (!profile?.userId || !projectConfig) return;
@@ -47,12 +53,15 @@ export function useLiff(explicitProjectSlug?: string | null) {
       projectConfig.id && projectConfig.id !== 'default-env-fallback'
         ? projectConfig.id
         : null;
+    const syncKey = `${currentProfile.userId}:${currentProjectId || 'default'}`;
+    if (syncedKeyRef.current === syncKey) return;
+    syncedKeyRef.current = syncKey;
     let isCancelled = false;
 
     async function syncCustomerProfile() {
       const result = await syncLiffCustomerProfileAction({
         lineUserId: currentProfile.userId,
-        idToken,
+        idToken: idTokenRef.current,
         projectId: currentProjectId,
         projectSlug: projectConfig?.slug || null,
         displayName: currentProfile.displayName,
@@ -68,7 +77,7 @@ export function useLiff(explicitProjectSlug?: string | null) {
     return () => {
       isCancelled = true;
     };
-  }, [profile, idToken, projectConfig]);
+  }, [profile, projectConfig]);
 
   useEffect(() => {
     let cancelled = false;
@@ -156,38 +165,41 @@ export function useLiff(explicitProjectSlug?: string | null) {
     };
   }, [explicitProjectSlug]);
 
-  const login = () => {
+  const login = useCallback(() => {
     if (!liff.isLoggedIn()) {
       liff.login();
     }
-  };
+  }, []);
 
-  const logout = () => {
+  const logout = useCallback(() => {
     if (liff.isLoggedIn()) {
       liff.logout();
       window.location.reload();
     }
-  };
+  }, []);
 
-  const getIdToken = () => {
-    if (idToken) return idToken;
+  const getIdToken = useCallback(() => {
+    if (idTokenRef.current) return idTokenRef.current;
     try {
-      return liff.getIDToken() || null;
+      const fresh = liff.getIDToken() || null;
+      if (fresh) idTokenRef.current = fresh;
+      return fresh;
     } catch {
       return null;
     }
-  };
+  }, []);
 
-  const setMockLogin = (userId = 'U_MOCK_ADMIN', displayName = 'Mock Test User') => {
+  const setMockLogin = useCallback((userId = 'U_MOCK_ADMIN', displayName = 'Mock Test User') => {
     if (!canUseMockLogin) {
       setError('Mock login is disabled in production.');
       return;
     }
     setProfile({ userId, displayName });
+    idTokenRef.current = null;
     setIdToken(null);
     setError(null);
     setIsReady(true);
-  };
+  }, []);
 
   return {
     profile,
