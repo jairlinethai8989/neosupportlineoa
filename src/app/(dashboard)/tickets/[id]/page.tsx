@@ -20,7 +20,12 @@ import { AlertTriangle, ChevronRight, ClipboardCheck, Clock, ExternalLink, FileT
 import { clsx } from 'clsx';
 import { Badge, Button, Card, CardBody, Modal, Textarea } from '@/components/ui';
 import styles from '../tickets-workspace.module.css';
-import { deleteMessageAction, closeConversationAction } from '@/app/actions/messageActions';
+import {
+  deleteMessageAction,
+  closeConversationAction,
+  pushAgentReplyToLineAction,
+} from '@/app/actions/messageActions';
+import { broadcastPortalMessageFromClient } from '@/lib/portal/realtimeBroadcastClient';
 import { compressImage } from '@/lib/utils/imageCompression';
 import { useNotificationContext } from '@/contexts/NotificationContext';
 import { useAppContext } from '@/contexts/AppContext';
@@ -790,17 +795,31 @@ export default function StaffTicketDetailPage() {
     setSending(true);
 
     try {
-      const { error } = await supabase.from('messages').insert([
-        {
-          conversation_id: conversationId,
-          ticket_id: ticketId,
-          sender_type: 'agent',
-          staff_id: user?.id,
-          message_type: 'text',
-          content,
-        },
-      ]);
+      const { data: inserted, error } = await supabase
+        .from('messages')
+        .insert([
+          {
+            conversation_id: conversationId,
+            ticket_id: ticketId,
+            sender_type: 'agent',
+            staff_id: user?.id,
+            message_type: 'text',
+            content,
+          },
+        ])
+        .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
+        .single();
       if (error) throw error;
+      if (inserted) {
+        void broadcastPortalMessageFromClient(ticketId, inserted);
+      }
+      if (conversationId) {
+        void supabase
+          .from('conversations')
+          .update({ last_message_at: new Date().toISOString() })
+          .eq('id', conversationId);
+        void pushAgentReplyToLineAction(conversationId, ticketId, content, 'text').catch(() => {});
+      }
       setMessages((prev) => prev.filter((message) => message.id !== optimisticMessage.id));
     } catch (error) {
       setMessages((prev) => prev.filter((message) => message.id !== optimisticMessage.id));
@@ -842,16 +861,28 @@ export default function StaffTicketDetailPage() {
         data: { publicUrl },
       } = supabase.storage.from('chat_media').getPublicUrl(fileName);
 
-      await supabase.from('messages').insert([
-        {
-          conversation_id: conversationId,
-          ticket_id: ticketId,
-          sender_type: 'agent',
-          staff_id: user?.id,
-          message_type: contentType.startsWith('image/') ? 'image' : 'file',
-          content: publicUrl,
-        },
-      ]);
+      const msgType = contentType.startsWith('image/') ? 'image' : 'file';
+      const { data: insertedFileMsg } = await supabase
+        .from('messages')
+        .insert([
+          {
+            conversation_id: conversationId,
+            ticket_id: ticketId,
+            sender_type: 'agent',
+            staff_id: user?.id,
+            message_type: msgType,
+            content: publicUrl,
+            media_path: publicUrl,
+          },
+        ])
+        .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
+        .single();
+      if (insertedFileMsg) {
+        void broadcastPortalMessageFromClient(ticketId, insertedFileMsg);
+      }
+      if (conversationId) {
+        void pushAgentReplyToLineAction(conversationId, ticketId, publicUrl, msgType).catch(() => {});
+      }
     } catch (error) {
       addToast(getTicketDetailActionFailedToast('upload file', error));
     } finally {
@@ -897,18 +928,29 @@ export default function StaffTicketDetailPage() {
       } = supabase.storage.from('chat_media').getPublicUrl(fileName);
 
       // 3. Insert message only after confirmed upload
-      const { error: messageError } = await supabase.from('messages').insert([
-        {
-          conversation_id: conversationId,
-          ticket_id: ticketId,
-          sender_type: 'agent',
-          staff_id: user?.id,
-          message_type: 'image',
-          content: publicUrl,
-        },
-      ]);
+      const { data: insertedEditedMsg, error: messageError } = await supabase
+        .from('messages')
+        .insert([
+          {
+            conversation_id: conversationId,
+            ticket_id: ticketId,
+            sender_type: 'agent',
+            staff_id: user?.id,
+            message_type: 'image',
+            content: publicUrl,
+            media_path: publicUrl,
+          },
+        ])
+        .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
+        .single();
       
       if (messageError) throw messageError;
+      if (insertedEditedMsg) {
+        void broadcastPortalMessageFromClient(ticketId, insertedEditedMsg);
+      }
+      if (conversationId) {
+        void pushAgentReplyToLineAction(conversationId, ticketId, publicUrl, 'image').catch(() => {});
+      }
 
       // 4. Close modal only after success
       setShowEditor(false);

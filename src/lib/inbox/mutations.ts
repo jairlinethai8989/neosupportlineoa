@@ -9,6 +9,7 @@ import { normalizeInboxTicket } from '@/lib/inbox/normalizers';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import type { InboxTicket } from '@/types/inbox';
 import { compressImage } from '@/lib/utils/imageCompression';
+import { broadcastPortalMessageFromClient } from '@/lib/portal/realtimeBroadcastClient';
 
 export interface InboxDeleteMessageResult {
   success: boolean;
@@ -60,20 +61,32 @@ export async function sendInboxAgentMessage(input: {
           media_mime_type: input.mediaMimeType || null,
         };
 
-  let { error: insertError } = await supabase.from('messages').insert([messageWithMedia]);
+  const messageSelectCols =
+    'id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at';
+
+  let { data: insertedMessage, error: insertError } = await supabase
+    .from('messages')
+    .insert([messageWithMedia])
+    .select(messageSelectCols)
+    .single();
 
   if (
     insertError?.code === 'PGRST204' &&
     /media_mime_type/i.test(insertError.message || '') &&
     messageType !== 'text'
   ) {
-    const { error: retryError } = await supabase.from('messages').insert([
-      {
-        ...baseMessage,
-        media_path: input.content,
-      },
-    ]);
-    insertError = retryError;
+    const retry = await supabase
+      .from('messages')
+      .insert([
+        {
+          ...baseMessage,
+          media_path: input.content,
+        },
+      ])
+      .select('id, conversation_id, ticket_id, sender_type, content, media_path, message_type, is_internal, created_at')
+      .single();
+    insertedMessage = retry.data ? { ...retry.data, media_mime_type: null } : null;
+    insertError = retry.error;
   }
 
   if (
@@ -83,13 +96,20 @@ export async function sendInboxAgentMessage(input: {
   ) {
     // Legacy schema fallback: keep media URL in content when media_path column is unavailable.
     // This keeps image/file send working on environments where messages.media_path is not deployed yet.
-    const { error: retryError } = await supabase.from('messages').insert([
-      {
-        ...baseMessage,
-        content: input.content,
-      },
-    ]);
-    insertError = retryError;
+    const retry = await supabase
+      .from('messages')
+      .insert([
+        {
+          ...baseMessage,
+          content: input.content,
+        },
+      ])
+      .select('id, conversation_id, ticket_id, sender_type, content, message_type, is_internal, created_at')
+      .single();
+    insertedMessage = retry.data
+      ? { ...retry.data, media_path: input.content, media_mime_type: null }
+      : null;
+    insertError = retry.error;
   }
 
   if (insertError) {
@@ -106,6 +126,11 @@ export async function sendInboxAgentMessage(input: {
   }
 
   if (!isInternal) {
+    // Instant customer portal delivery (~150ms) via Realtime Broadcast (bypasses anon RLS)
+    if (input.ticketId && insertedMessage) {
+      void broadcastPortalMessageFromClient(input.ticketId, insertedMessage);
+    }
+
     const { error: updateError } = await supabase
       .from('conversations')
       .update({ last_message_at: new Date().toISOString() })

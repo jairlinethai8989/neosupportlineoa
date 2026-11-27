@@ -927,7 +927,9 @@ export async function getPortalBootstrapAction(input: {
     const [activeRes, pastRes, recentResolvedRes] = await Promise.all([
       supabaseAdmin
         .from('tickets')
-        .select('id, ticket_no, subject, status, created_at, resolved_at')
+        .select(
+          'id, ticket_no, subject, status, assigned_agent_id, assigned_agent:profiles!assigned_agent_id(full_name), created_at, resolved_at'
+        )
         .eq('customer_id', customer.id)
         .not('status', 'in', '("Resolved","Closed","Canceled","resolved","closed","canceled")')
         .order('created_at', { ascending: false }),

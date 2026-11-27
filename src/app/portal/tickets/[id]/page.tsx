@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   ArrowDown,
+  ArrowUpRight,
   Clock,
   MessageCircle,
   Loader2,
@@ -15,7 +16,10 @@ import {
   FileText,
   SendHorizontal,
   Paperclip,
-  Star
+  ShieldCheck,
+  Star,
+  UserCheck,
+  XCircle,
 } from 'lucide-react';
 import { useLiff } from '@/hooks/useLiff';
 import {
@@ -23,6 +27,11 @@ import {
   submitSurveyAction,
 } from '@/app/actions/portalActions';
 import { compressImage } from '@/lib/utils/imageCompression';
+import {
+  getPortalTicketProgress,
+  type PortalProgressTone,
+  type PortalTicketProgress,
+} from '@/lib/portal/ticketProgress';
 import styles from './ticket.module.css';
 
 const TICKET_CACHE_PREFIX = 'neo_portal_ticket_cache_v1:';
@@ -67,25 +76,41 @@ const ChatAttachmentModal = React.lazy(() => import('@/components/chat/ChatAttac
 const ImageEditorModal = React.lazy(() => import('@/components/modals/ImageEditorModal'));
 const ImageViewerModal = React.lazy(() => import('@/components/modals/ImageViewerModal'));
 
-const STATUS_LEVELS: Record<string, number> = {
-  'new': 1,
-  'pending': 1,
-  'assigned': 2,
-  'in progress': 2,
-  'escalated': 3,
-  'fix completed': 3,
-  'resolved': 4,
-  'closed': 4
-};
-
 const DEFAULT_ACCENT = '#1D4ED8';
 const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
-function getToneType(status: unknown): 'success' | 'warning' | 'accent' {
-  const s = String(status || '').toLowerCase();
-  if (s === 'resolved' || s === 'closed') return 'success';
-  if (s === 'pending') return 'warning';
-  return 'accent';
+function getToneClass(tone: PortalProgressTone): string {
+  switch (tone) {
+    case 'success':
+      return styles.toneSuccess;
+    case 'warning':
+      return styles.toneWarning;
+    case 'danger':
+      return styles.toneDanger;
+    case 'info':
+      return styles.toneInfo;
+    case 'neutral':
+      return styles.toneNeutral;
+    default:
+      return styles.toneAccent;
+  }
+}
+
+function getPillClass(tone: PortalProgressTone): string {
+  switch (tone) {
+    case 'success':
+      return styles.statusPillSuccess;
+    case 'warning':
+      return styles.statusPillWarning;
+    case 'danger':
+      return styles.statusPillDanger;
+    case 'info':
+      return styles.statusPillInfo;
+    case 'neutral':
+      return styles.statusPillNeutral;
+    default:
+      return styles.statusPillAccent;
+  }
 }
 
 // 1. Memoized Message Bubble to prevent massive DOM re-renders during chat scrolling
@@ -135,18 +160,11 @@ const MessageBubble = React.memo(function MessageBubble({ msg, onImageClick }: M
   );
 });
 
-// 2. Memoized Ticket Status Stepper
-interface TicketStatusStepperProps {
-  currentLevel: number;
-  status: string;
+// 2. Memoized Redesigned Customer Progress Card (Clear 3-answer checklist + 4-step stepper)
+interface TicketProgressCardProps {
+  progress: PortalTicketProgress;
+  resolutionSummary?: string | null;
 }
-
-const STEPPER_STEPS = [
-  { level: 1, label: 'รอดำเนินการ' },
-  { level: 2, label: 'รับงานแล้ว' },
-  { level: 3, label: 'ส่งต่อแก้ปัญหา' },
-  { level: 4, label: 'ปิดงานแล้ว' }
-];
 
 const FILL_CLASSES = [
   styles.stepperFill0,
@@ -155,50 +173,135 @@ const FILL_CLASSES = [
   styles.stepperFill3
 ];
 
-const TicketStatusStepper = React.memo(function TicketStatusStepper({ currentLevel, status }: TicketStatusStepperProps) {
-  const isPending = status.toLowerCase() === 'pending';
-  const tone = getToneType(status);
-  const toneClass =
-    tone === 'success'
-      ? styles.toneSuccess
-      : tone === 'warning'
-        ? styles.toneWarning
-        : styles.toneAccent;
-  const fillIdx = Math.max(0, Math.min(3, currentLevel - 1));
+const TicketProgressCard = React.memo(function TicketProgressCard({
+  progress,
+  resolutionSummary,
+}: TicketProgressCardProps) {
+  const toneClass = getToneClass(progress.tone);
+  const fillIdx = Math.max(0, Math.min(3, progress.stepIndex - 1));
+  const steps = [
+    { level: 1, label: 'แจ้งปัญหา' },
+    { level: 2, label: progress.step2Label },
+    { level: 3, label: 'รอตรวจสอบ' },
+    { level: 4, label: 'ปิดงานแล้ว' },
+  ];
+
+  const BannerIcon = progress.isPending
+    ? AlertTriangle
+    : progress.isEscalated
+      ? ArrowUpRight
+      : progress.isFixCompleted
+        ? ShieldCheck
+        : progress.isResolved || progress.isClosed
+          ? CheckCircle2
+          : progress.claimed.done
+            ? UserCheck
+            : Clock;
 
   return (
-    <div className={`${styles.stepperTrack} ${toneClass}`}>
-      <div className={styles.stepperTrackBg} aria-hidden="true" />
-      <div className={`${styles.stepperTrackFill} ${FILL_CLASSES[fillIdx]}`} aria-hidden="true" />
-      <ol className={styles.stepper} aria-label="ความคืบหน้าของใบงาน">
-        {STEPPER_STEPS.map((step) => {
-          const isActive = step.level === currentLevel;
-          const isCompleted = step.level < currentLevel;
-          const stateClass = isCompleted ? styles.stepDone : isActive ? styles.stepActive : '';
+    <section className={`${styles.card} ${styles.progressCard}`} aria-label="ความคืบหน้าใบงาน">
+      {/* Status Hero Banner */}
+      <div className={`${styles.progressBanner} ${toneClass}`}>
+        <span className={styles.progressBannerIcon} aria-hidden="true">
+          <BannerIcon size={20} />
+        </span>
+        <div className={styles.progressBannerBody}>
+          <p className={styles.progressHeadline}>{progress.headline}</p>
+          <p className={styles.progressDetail}>{progress.detail}</p>
+        </div>
+      </div>
 
-          return (
-            <li
-              key={step.level}
-              className={`${styles.step} ${stateClass}`}
-              aria-current={isActive ? 'step' : undefined}
-            >
-              <span className={styles.stepNode} aria-hidden="true">
-                {isCompleted ? (
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                ) : isActive && isPending ? (
-                  <AlertTriangle size={14} />
-                ) : (
-                  step.level
-                )}
-              </span>
-              <span className={styles.stepLabel}>{step.label}</span>
-            </li>
-          );
-        })}
-      </ol>
-    </div>
+      {/* 3 Explicit Quick-Answer Indicators: รับงานหรือยัง / ติดปัญหาไหม / ปิดงานได้ไหม */}
+      <dl className={styles.quickChecks}>
+        <div className={`${styles.quickCheckItem} ${progress.claimed.done ? styles.qcSuccess : styles.qcNeutral}`}>
+          <dt className={styles.quickCheckLabel}>การรับงาน</dt>
+          <dd className={styles.quickCheckValue}>
+            {progress.claimed.done ? (
+              <CheckCircle2 size={14} aria-hidden="true" />
+            ) : (
+              <Clock size={14} aria-hidden="true" />
+            )}
+            <span>{progress.claimed.label}</span>
+          </dd>
+        </div>
+
+        <div className={`${styles.quickCheckItem} ${getToneClass(progress.issueState.tone)}`}>
+          <dt className={styles.quickCheckLabel}>สถานะปัญหา</dt>
+          <dd className={styles.quickCheckValue}>
+            {progress.isPending ? (
+              <AlertTriangle size={14} aria-hidden="true" />
+            ) : progress.isEscalated ? (
+              <ArrowUpRight size={14} aria-hidden="true" />
+            ) : progress.issueState.tone === 'success' ? (
+              <CheckCircle2 size={14} aria-hidden="true" />
+            ) : (
+              <Clock size={14} aria-hidden="true" />
+            )}
+            <span>{progress.issueState.label}</span>
+          </dd>
+        </div>
+
+        <div className={`${styles.quickCheckItem} ${getToneClass(progress.closureState.tone)}`}>
+          <dt className={styles.quickCheckLabel}>การปิดงาน</dt>
+          <dd className={styles.quickCheckValue}>
+            {progress.closureState.isClosed ? (
+              <CheckCircle2 size={14} aria-hidden="true" />
+            ) : progress.isPending ? (
+              <XCircle size={14} aria-hidden="true" />
+            ) : progress.closureState.canCloseSoon ? (
+              <ShieldCheck size={14} aria-hidden="true" />
+            ) : (
+              <Clock size={14} aria-hidden="true" />
+            )}
+            <span>{progress.closureState.label}</span>
+          </dd>
+        </div>
+      </dl>
+
+      {/* 4-Step Visual Progress Bar */}
+      <div className={`${styles.stepperTrack} ${toneClass}`}>
+        <div className={styles.stepperTrackBg} aria-hidden="true" />
+        <div className={`${styles.stepperTrackFill} ${FILL_CLASSES[fillIdx]}`} aria-hidden="true" />
+        <ol className={styles.stepper} aria-label={`ความคืบหน้า: ${progress.badgeLabel}`}>
+          {steps.map((step) => {
+            const isAllDone = progress.stepIndex === 4 && !progress.isCanceled;
+            const isCompleted = isAllDone || step.level < progress.stepIndex;
+            const isActive = !isAllDone && step.level === progress.stepIndex;
+            const stateClass = isCompleted ? styles.stepDone : isActive ? styles.stepActive : '';
+
+            return (
+              <li
+                key={step.level}
+                className={`${styles.step} ${stateClass}`}
+                aria-current={isActive ? 'step' : undefined}
+              >
+                <span className={styles.stepNode} aria-hidden="true">
+                  {isCompleted ? (
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                  ) : isActive && progress.isPending ? (
+                    <AlertTriangle size={14} />
+                  ) : isActive && progress.isEscalated ? (
+                    <ArrowUpRight size={14} />
+                  ) : (
+                    step.level
+                  )}
+                </span>
+                <span className={styles.stepLabel}>{step.label}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+
+      {resolutionSummary && (progress.isFixCompleted || progress.isResolved || progress.isClosed) && (
+        <div className={styles.resolutionBox}>
+          <p className={styles.resolutionBoxTitle}>สรุปการแก้ไขจากเจ้าหน้าที่</p>
+          <p className={styles.resolutionBoxText}>{resolutionSummary}</p>
+        </div>
+      )}
+    </section>
   );
 });
 
@@ -399,14 +502,13 @@ export default function TicketDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isReady, profile?.userId, ticketId]);
 
-  // 2. Stable lazy-loaded Supabase Realtime subscription — depends ONLY on ticketId
+  // 2. Instant Broadcast + Postgres Realtime + fast 5s active fallback polling
   useEffect(() => {
     if (!ticketId) return;
 
     let active = true;
-    let channel: any = null;
+    let liveChannel: any = null;
     let supabaseClient: any = null;
-    let realtimeConnected = false;
 
     const refetchMessages = () => {
       void fetch(`/api/portal/tickets/${encodeURIComponent(ticketId)}`, {
@@ -439,7 +541,11 @@ export default function TicketDetailPage() {
     };
 
     const handleMessageInsert = (msg: any) => {
-      if (msg?.is_internal) return;
+      if (!msg || msg.is_internal) return;
+      if (typeof msg.id === 'string' && msg.id.startsWith('sync_')) {
+        refetchMessages();
+        return;
+      }
       setMessages(prev => {
         if (prev.some(m => m.id === msg.id)) return prev;
         if (msg.sender_type === 'customer') {
@@ -464,17 +570,67 @@ export default function TicketDetailPage() {
       }, intervalMs);
     };
 
+    const isTicketTerminal = () => {
+      const s = String(ticketStatusRef.current || '').toLowerCase();
+      return s === 'resolved' || s === 'closed' || s === 'canceled';
+    };
+
+    // Broadcast delivers agent replies in ~150ms; 5s active fallback guarantees
+    // zero slow messages even if WebSocket drops or anon RLS blocks postgres_changes.
     const getAdaptivePollInterval = () => {
-      if (document.visibilityState !== 'visible') return 60000;
-      return realtimeConnected ? 45000 : 15000;
+      if (document.visibilityState !== 'visible') return 45000;
+      if (isTicketTerminal()) return 45000;
+      return 5000;
     };
 
     void import('@/lib/supabase').then(({ supabase }) => {
       if (!active) return;
       supabaseClient = supabase;
 
-      channel = supabase
-        .channel(`portal-ticket-stable-${ticketId}`)
+      liveChannel = supabase
+        .channel(`portal-ticket-live-${ticketId}`)
+        // Primary instant path (bypasses anon RLS — ~150ms delivery from staff UI & server actions)
+        .on('broadcast', { event: 'new_message' }, (envelope: any) => {
+          handleMessageInsert(envelope?.payload);
+        })
+        .on('broadcast', { event: 'message_unsent' }, (envelope: any) => {
+          const p = envelope?.payload;
+          if (!p?.id) return;
+          setMessages(prev =>
+            prev.map(m =>
+              m.id === p.id
+                ? { ...m, message_type: 'unsent', content: p.content || '[ข้อความถูกยกเลิก]' }
+                : m
+            )
+          );
+        })
+        .on('broadcast', { event: 'ticket_status' }, (envelope: any) => {
+          const p = envelope?.payload;
+          if (!p?.status) return;
+          setTicket((prev: any) =>
+            prev
+              ? {
+                  ...prev,
+                  status: p.status,
+                  ...(p.assigned_agent_id !== undefined
+                    ? { assigned_agent_id: p.assigned_agent_id }
+                    : {}),
+                  ...(p.resolution_summary !== undefined
+                    ? { resolution_summary: p.resolution_summary }
+                    : {}),
+                }
+              : prev
+          );
+          if (
+            String(p.status).toLowerCase() === 'resolved' &&
+            !hasRespondedRef.current &&
+            !isSurveyHandled(ticketId)
+          ) {
+            setShowSurvey(true);
+          }
+          refetchMessages();
+        })
+        // Secondary Postgres Realtime listeners (work when anon SELECT policy allows)
         .on('postgres_changes', {
           event: 'INSERT',
           schema: 'public',
@@ -554,8 +710,6 @@ export default function TicketDetailPage() {
         })
         .subscribe((status: string, err?: unknown) => {
           console.log(`[Realtime] Channel status for ticket ${ticketId}:`, status, err || '');
-          realtimeConnected = status === 'SUBSCRIBED';
-          startPoller(getAdaptivePollInterval());
           if (status === 'CHANNEL_ERROR' || status === 'CLOSED') {
             refetchMessages();
             supabase.realtime.connect();
@@ -577,8 +731,8 @@ export default function TicketDetailPage() {
       active = false;
       if (poller) window.clearInterval(poller);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      if (supabaseClient && channel) {
-        supabaseClient.removeChannel(channel);
+      if (supabaseClient && liveChannel) {
+        supabaseClient.removeChannel(liveChannel);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -728,38 +882,7 @@ export default function TicketDetailPage() {
     );
   }
 
-  let currentLevel = STATUS_LEVELS[String(ticket.status).toLowerCase()] || 1;
-  if (currentLevel === 1 && ticket.assigned_agent_id) {
-    currentLevel = 2;
-  }
-
-  const getFriendlyStatus = () => {
-    const s = String(ticket.status).toLowerCase();
-    const hasAgent = !!ticket.assigned_agent_id;
-    if (s === 'resolved') return 'แก้ไขเสร็จสิ้น (Resolved)';
-    if (s === 'closed') return 'ปิดใบงานแล้ว (Closed)';
-    if (s === 'fix completed') return 'แก้ไขแล้ว รอตรวจสอบ (Fix Completed)';
-    if (s === 'escalated') return 'ส่งต่อผู้เชี่ยวชาญ (Escalated)';
-    if (s === 'assigned') return 'รับงานแล้ว (Assigned)';
-    if (s === 'in progress') return 'กำลังดำเนินการ (In Progress)';
-    if (s === 'pending') return 'ติดปัญหา (Pending)';
-    if (hasAgent) return 'รับงานแล้ว (Assigned)';
-    return 'รอดำเนินการ (New)';
-  };
-
-  const getCompactStatus = () => {
-    const s = String(ticket.status).toLowerCase();
-    const hasAgent = !!ticket.assigned_agent_id;
-    if (s === 'resolved') return 'แก้ไขเสร็จสิ้น';
-    if (s === 'closed') return 'ปิดใบงานแล้ว';
-    if (s === 'fix completed') return 'รอตรวจสอบ';
-    if (s === 'escalated') return 'ส่งต่อผู้เชี่ยวชาญ';
-    if (s === 'assigned') return 'รับงานแล้ว';
-    if (s === 'in progress') return 'กำลังดำเนินการ';
-    if (s === 'pending') return 'ติดปัญหา';
-    if (hasAgent) return 'รับงานแล้ว';
-    return 'รอดำเนินการ';
-  };
+  const progress = getPortalTicketProgress(ticket);
 
   const handleSubmitSurvey = async () => {
     if (surveyValue === 0 || !ticketId) return;
@@ -787,19 +910,7 @@ export default function TicketDetailPage() {
   };
 
   const filteredMessages = messages.filter((m: any) => m.message_type !== 'unsent' && !m.is_internal);
-  const statusTone = getToneType(ticket.status);
-  const statusPillClass =
-    statusTone === 'success'
-      ? styles.statusPillSuccess
-      : statusTone === 'warning'
-        ? styles.statusPillWarning
-        : styles.statusPillAccent;
-  const statusTextClass =
-    statusTone === 'success'
-      ? styles.statusTextSuccess
-      : statusTone === 'warning'
-        ? styles.statusTextWarning
-        : styles.statusTextAccent;
+  const statusPillClass = getPillClass(progress.tone);
 
   const surveyRatingLabel =
     surveyValue === 5
@@ -938,9 +1049,15 @@ export default function TicketDetailPage() {
           </div>
         </div>
         <span className={`${styles.statusPill} ${statusPillClass}`}>
-          {getCompactStatus()}
+          {progress.badgeLabel}
         </span>
       </header>
+
+      {/* Prominent Customer Progress Card — immediately answers: รับงานหรือยัง / ติดปัญหาไหม / ปิดงานได้ไหม */}
+      <TicketProgressCard
+        progress={progress}
+        resolutionSummary={ticket.resolution_summary || null}
+      />
 
       {/* LINE-Native Chat Card */}
       <section className={styles.chatCard} aria-label="ห้องสนทนากับเจ้าหน้าที่">
@@ -1049,25 +1166,6 @@ export default function TicketDetailPage() {
             )}
           </div>
         )}
-      </section>
-
-      {/* Current Status & Progress Stepper */}
-      <section className={styles.card} aria-label="สถานะปัจจุบัน">
-        <div className={styles.cardHeader}>
-          <h3 className={styles.cardTitle}>สถานะปัจจุบัน</h3>
-          <span className={`${styles.statusValue} ${statusTextClass}`}>
-            {getFriendlyStatus()}
-          </span>
-        </div>
-
-        {String(ticket.status).toLowerCase() === 'pending' && (
-          <div className={styles.pendingAlert} role="alert">
-            <AlertTriangle size={18} className={styles.pendingAlertIcon} aria-hidden="true" />
-            <span>ใบงานนี้ติดปัญหาชั่วคราว (Pending) - เจ้าหน้าที่อยู่ระหว่างการรอข้อมูลเพิ่มเติมหรือกำลังแก้ไขอย่างเร่งด่วน</span>
-          </div>
-        )}
-
-        <TicketStatusStepper currentLevel={currentLevel} status={ticket.status} />
       </section>
 
       {/* Ticket Details Card */}

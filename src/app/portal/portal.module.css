@@ -356,13 +356,36 @@
 .badgeDanger { background: var(--pt-danger-soft); color: #b91c1c; border-color: #fecaca; }
 .badgeSuccess { background: var(--pt-success-soft); color: #047857; border-color: #a7f3d0; }
 
-/* ---------- 3-step progress stepper ---------- */
+/* ---------- 4-step progress stepper ---------- */
 .stepper {
+  --pt-step-color: var(--pt-accent);
+  --pt-step-soft: var(--pt-accent-soft);
   list-style: none;
-  margin: 16px 0 0;
+  margin: 14px 0 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+}
+
+.stepperWarning {
+  --pt-step-color: #d97706;
+  --pt-step-soft: var(--pt-warning-soft);
+}
+
+.stepperInfo {
+  --pt-step-color: #0284c7;
+  --pt-step-soft: var(--pt-info-soft);
+}
+
+.stepperSuccess {
+  --pt-step-color: var(--pt-success);
+  --pt-step-soft: var(--pt-success-soft);
+}
+
+.stepperNeutral {
+  --pt-step-color: #64748b;
+  --pt-step-soft: var(--pt-subtle);
 }
 
 .step {
@@ -372,8 +395,8 @@
   align-items: center;
   gap: 6px;
   text-align: center;
-  font-size: 12px;
-  line-height: 1.3;
+  font-size: 11px;
+  line-height: 1.25;
   color: var(--pt-dim);
 }
 
@@ -413,25 +436,82 @@
 
 .stepDone::before,
 .stepCurrent::before {
-  background: var(--pt-accent);
+  background: var(--pt-step-color);
 }
 
 .stepDone .stepDot {
-  background: var(--pt-accent);
-  border-color: var(--pt-accent);
+  background: var(--pt-step-color);
+  border-color: var(--pt-step-color);
 }
 
 .stepCurrent .stepDot {
-  border-color: var(--pt-accent);
-  box-shadow: 0 0 0 3px var(--pt-accent-soft);
+  border-color: var(--pt-step-color);
+  color: var(--pt-step-color);
+  box-shadow: 0 0 0 3px var(--pt-step-soft);
 }
 
-.stepCurrent .stepDot::after {
+.stepCurrent .stepDot:empty::after {
   content: '';
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--pt-accent);
+  background: var(--pt-step-color);
+}
+
+.ticketStatusStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pt-border);
+}
+
+.statusChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.statusChipNeutral {
+  background: var(--pt-subtle);
+  color: var(--pt-muted);
+  border-color: var(--pt-border);
+}
+
+.statusChipBrand {
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent);
+  border-color: color-mix(in srgb, var(--pt-accent) 22%, #ffffff);
+}
+
+.statusChipInfo {
+  background: var(--pt-info-soft);
+  color: #0369a1;
+  border-color: #bae6fd;
+}
+
+.statusChipWarning {
+  background: var(--pt-warning-soft);
+  color: var(--pt-warning);
+  border-color: #fcd34d;
+}
+
+.statusChipDanger {
+  background: var(--pt-danger-soft);
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+
+.statusChipSuccess {
+  background: var(--pt-success-soft);
+  color: #047857;
+  border-color: #a7f3d0;
 }
 
 /* ---------- Empty / notice ---------- */

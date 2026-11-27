@@ -5,6 +5,10 @@ import { createServerClient } from '@supabase/ssr';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import { sendLineUserNotification } from '@/lib/utils/lineNotifications';
+import {
+  broadcastPortalMessageUnsentServer,
+  broadcastPortalNewMessageServer,
+} from '@/lib/portal/realtimeBroadcast';
 
 const APP_BASE_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app').replace(/\/$/, '');
 
@@ -28,6 +32,20 @@ async function pushAgentReplyToLineInternal(
     if (!lineUserId) return false;
 
     const resolvedTicketId = ticketId || conversation?.current_ticket_id || null;
+    if (resolvedTicketId && !ticketId) {
+      // If inbox didn't pass ticketId explicitly, still broadcast a refresh signal to the resolved ticket channel
+      void broadcastPortalNewMessageServer(resolvedTicketId, {
+        id: `sync_${Date.now()}`,
+        ticket_id: resolvedTicketId,
+        conversation_id: conversationId,
+        sender_type: 'agent',
+        content: messageType === 'text' ? content : `[${messageType.toUpperCase()} Attachment]`,
+        media_path: messageType !== 'text' ? content : null,
+        message_type: messageType,
+        is_internal: false,
+        created_at: new Date().toISOString(),
+      });
+    }
     const projectId = (conversation as { project_id?: string | null } | null)?.project_id || null;
     let ticketNo: string | null = null;
     let projectSlug: string | null = null;
@@ -133,21 +151,29 @@ export async function sendAgentMessageAction(
   const user = await getSessionUser();
   await verifyAgentRole(user.id);
 
-  const { error: dbError } = await supabaseAdmin.from('messages').insert([{
-    conversation_id: conversationId,
-    ticket_id: ticketId,
-    sender_type: 'agent',
-    staff_id: user.id,
-    content: messageType === 'text' ? content : `[${messageType.toUpperCase()} Attachment]`,
-    message_type: messageType,
-    media_path: messageType !== 'text' ? content : null,
-    media_mime_type: mediaMimeType || null,
-    is_internal: isInternal,
-  }]);
+  const { data: insertedMsg, error: dbError } = await supabaseAdmin
+    .from('messages')
+    .insert([{
+      conversation_id: conversationId,
+      ticket_id: ticketId,
+      sender_type: 'agent',
+      staff_id: user.id,
+      content: messageType === 'text' ? content : `[${messageType.toUpperCase()} Attachment]`,
+      message_type: messageType,
+      media_path: messageType !== 'text' ? content : null,
+      media_mime_type: mediaMimeType || null,
+      is_internal: isInternal,
+    }])
+    .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
+    .single();
   
   if (dbError) throw new Error(dbError.message);
 
   if (!isInternal) {
+    if (insertedMsg && ticketId) {
+      void broadcastPortalNewMessageServer(ticketId, insertedMsg);
+    }
+
     await supabaseAdmin.from('conversations').update({
       last_message_at: new Date().toISOString()
     }).eq('id', conversationId);
@@ -199,7 +225,7 @@ export async function deleteMessageAction(messageId: string) {
     // Get message details
     const { data: message, error: fetchError } = await supabaseAdmin
       .from('messages')
-      .select('staff_id, sender_type')
+      .select('staff_id, sender_type, ticket_id')
       .eq('id', messageId)
       .single();
 
@@ -226,6 +252,10 @@ export async function deleteMessageAction(messageId: string) {
       
     if (dbError) {
       return { success: false, error: dbError.message };
+    }
+
+    if (message.ticket_id) {
+      void broadcastPortalMessageUnsentServer(message.ticket_id, messageId);
     }
 
     invalidateAllLiveCaches();

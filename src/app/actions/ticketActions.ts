@@ -5,6 +5,10 @@ import { createServerClient } from '@supabase/ssr';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import { sendLineUserNotification } from '@/lib/utils/lineNotifications';
+import {
+  broadcastPortalNewMessageServer,
+  broadcastPortalTicketStatusServer,
+} from '@/lib/portal/realtimeBroadcast';
 import crypto from 'crypto';
 
 const APP_BASE_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app').replace(/\/$/, '');
@@ -54,6 +58,13 @@ export async function claimTicketServerAction(ticketId: string) {
   if (error) throw new Error(error.message);
 
   const result = data as { ticket: Record<string, unknown>; conversationId: string | null };
+
+  void broadcastPortalTicketStatusServer({
+    ticketId,
+    customerId: (result.ticket?.customer_id as string | null) || null,
+    status: String(result.ticket?.status || 'In Progress'),
+    assigned_agent_id: agentId,
+  });
 
   invalidateAllLiveCaches();
   invalidateAllPreviewCaches();
@@ -157,6 +168,13 @@ export async function updateTicketStatusAction(
     note: note || `Status changed to ${newStatus}`
   }]);
 
+  void broadcastPortalTicketStatusServer({
+    ticketId,
+    customerId: (ticket as { customer_id?: string | null })?.customer_id || null,
+    status: newStatus,
+    assigned_agent_id: (ticket as { assigned_agent_id?: string | null })?.assigned_agent_id || null,
+  });
+
   invalidateAllLiveCaches();
   invalidateAllPreviewCaches();
 
@@ -209,6 +227,13 @@ export async function transferTicketAction(ticketId: string, toAgentId?: string,
      })
      .eq('current_ticket_id', ticketId)
      .eq('status', 'active');
+
+   void broadcastPortalTicketStatusServer({
+     ticketId,
+     customerId: (ticket as { customer_id?: string | null })?.customer_id || null,
+     status: 'Escalated',
+     assigned_agent_id: (ticket as { assigned_agent_id?: string | null })?.assigned_agent_id || null,
+   });
 
    invalidateAllLiveCaches();
    invalidateAllPreviewCaches();
@@ -377,15 +402,30 @@ export async function resolveTicketAction(
             : `[SYSTEM] งานได้รับการแก้ไขแล้ว: ${resolutionSummary}\n` +
               `โมดูล: ${module || 'N/A'}\n` +
               `กรุณาประเมินความพึงพอใจจากหน้าพอร์ทัลลูกค้า`;
-        await supabaseAdmin.from('messages').insert([{
-           conversation_id: conversationId,
-           ticket_id: ticketId,
-           sender_type: 'system',
-           content: content,
-           staff_id: agentId,
-           message_type: 'text'
-        }]);
+        const { data: sysMsg } = await supabaseAdmin
+          .from('messages')
+          .insert([{
+             conversation_id: conversationId,
+             ticket_id: ticketId,
+             sender_type: 'system',
+             content: content,
+             staff_id: agentId,
+             message_type: 'text'
+          }])
+          .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
+          .single();
+        if (sysMsg) {
+          void broadcastPortalNewMessageServer(ticketId, sysMsg);
+        }
      }
+
+     void broadcastPortalTicketStatusServer({
+       ticketId,
+       customerId: ticket?.customer_id || null,
+       status: targetStatus,
+       assigned_agent_id: ticket?.assigned_agent_id || null,
+       resolution_summary: resolutionSummary,
+     });
    } catch (postError) {
      // Even if logs/CSAT/conv fails, we already updated the ticket status.
      // We log it but don't necessarily crash the whole resolve action.
@@ -528,6 +568,13 @@ export async function reviewFixCompletedAction(
       },
     ]);
   }
+
+  void broadcastPortalTicketStatusServer({
+    ticketId,
+    customerId: (updated as { customer_id?: string | null })?.customer_id || null,
+    status: targetStatus,
+    assigned_agent_id: (updated as { assigned_agent_id?: string | null })?.assigned_agent_id || null,
+  });
 
   invalidateAllLiveCaches();
   invalidateAllPreviewCaches();

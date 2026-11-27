@@ -239,6 +239,24 @@
   border-color: var(--pt-warning-border);
 }
 
+.statusPillInfo {
+  background: #f0f9ff;
+  color: #0369a1;
+  border-color: #bae6fd;
+}
+
+.statusPillDanger {
+  background: var(--pt-danger-soft);
+  color: var(--pt-danger);
+  border-color: var(--pt-danger-border);
+}
+
+.statusPillNeutral {
+  background: var(--pt-subtle);
+  color: var(--pt-muted);
+  border-color: var(--pt-border);
+}
+
 /* ---------- Generic Hairline Card ---------- */
 .card {
   background: var(--pt-surface);
@@ -619,20 +637,183 @@
   background: #fef3c7;
 }
 
-/* ---------- Status Stepper ---------- */
+/* ---------- Redesigned Progress Status Card ---------- */
+.progressCard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+}
+
+.toneNeutral {
+  --step-color: #64748b;
+  --step-label-active: #334155;
+  --banner-bg: #f8fafc;
+  --banner-border: #cbd5e1;
+  --banner-text: #334155;
+}
+
 .toneAccent {
   --step-color: var(--pt-accent);
   --step-label-active: var(--pt-accent);
+  --banner-bg: var(--pt-accent-soft);
+  --banner-border: color-mix(in srgb, var(--pt-accent) 28%, #ffffff);
+  --banner-text: var(--pt-accent);
+}
+
+.toneInfo {
+  --step-color: #0284c7;
+  --step-label-active: #0369a1;
+  --banner-bg: #f0f9ff;
+  --banner-border: #bae6fd;
+  --banner-text: #0369a1;
 }
 
 .toneSuccess {
   --step-color: var(--pt-success);
   --step-label-active: var(--pt-success);
+  --banner-bg: var(--pt-success-soft);
+  --banner-border: var(--pt-success-border);
+  --banner-text: #047857;
 }
 
 .toneWarning {
-  --step-color: var(--pt-warning);
+  --step-color: #d97706;
   --step-label-active: var(--pt-warning);
+  --banner-bg: var(--pt-warning-soft);
+  --banner-border: #fcd34d;
+  --banner-text: var(--pt-warning);
+}
+
+.toneDanger {
+  --step-color: var(--pt-danger);
+  --step-label-active: var(--pt-danger);
+  --banner-bg: var(--pt-danger-soft);
+  --banner-border: var(--pt-danger-border);
+  --banner-text: #b91c1c;
+}
+
+.progressBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--banner-bg, var(--pt-subtle));
+  border: 1px solid var(--banner-border, var(--pt-border));
+  border-left: 4px solid var(--step-color, var(--pt-accent));
+}
+
+.progressBannerIcon {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pt-surface);
+  color: var(--step-color, var(--pt-accent));
+  border: 1px solid var(--banner-border, var(--pt-border));
+}
+
+.progressBannerBody {
+  min-width: 0;
+  flex: 1;
+}
+
+.progressHeadline {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--banner-text, var(--pt-text));
+  line-height: 1.35;
+}
+
+.progressDetail {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--pt-muted);
+  line-height: 1.45;
+}
+
+.quickChecks {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 0;
+}
+
+@media (max-width: 420px) {
+  .quickChecks {
+    grid-template-columns: 1fr;
+  }
+}
+
+.quickCheckItem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--banner-bg, var(--pt-canvas));
+  border: 1px solid var(--banner-border, var(--pt-border));
+}
+
+.qcSuccess {
+  --banner-bg: var(--pt-success-soft);
+  --banner-border: var(--pt-success-border);
+  --banner-text: #047857;
+}
+
+.qcNeutral {
+  --banner-bg: #f8fafc;
+  --banner-border: var(--pt-border);
+  --banner-text: var(--pt-muted);
+}
+
+.quickCheckLabel {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pt-dim);
+}
+
+.quickCheckValue {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--banner-text, var(--pt-text));
+  line-height: 1.3;
+}
+
+.quickCheckValue svg {
+  flex-shrink: 0;
+}
+
+.resolutionBox {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--pt-success-soft);
+  border: 1px solid var(--pt-success-border);
+}
+
+.resolutionBoxTitle {
+  margin: 0 0 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #047857;
+}
+
+.resolutionBoxText {
+  margin: 0;
+  font-size: 13px;
+  color: var(--pt-text);
+  white-space: pre-wrap;
+  line-height: 1.5;
 }
 
 .statusTextAccent {

@@ -20,8 +20,17 @@ import {
   ChevronsRight,
   Search,
   Star,
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
 import Link from 'next/link';
+import {
+  getPortalTicketProgress,
+  type PortalProgressTone,
+  type PortalTicketProgress,
+} from '@/lib/portal/ticketProgress';
 import styles from './portal.module.css';
 
 const ProfileRegistrationModal = React.lazy(() => import('@/components/portal/ProfileRegistrationModal'));
@@ -72,49 +81,89 @@ const RATING_LABELS: Record<number, string> = {
   5: 'ยอดเยี่ยมที่สุด',
 };
 
-const PROGRESS_STEPS = ['รับเรื่องแล้ว', 'กำลังแก้ไข', 'เสร็จสิ้น'] as const;
-
 function isSurveyEligibleStatus(status: unknown) {
   const s = String(status || '').toLowerCase();
   return s === 'resolved' || s === 'closed';
 }
 
-/** Maps a ticket status to the 1-based current step of the 3-step stepper. */
-function getProgressStep(status: unknown): number {
-  const s = String(status || '').toLowerCase();
-  if (s === 'resolved' || s === 'closed') return 3;
-  if (s === 'open' || s === 'new' || s === '') return 1;
-  return 2;
+function getBadgeToneClass(tone: PortalProgressTone): string {
+  switch (tone) {
+    case 'success':
+      return styles.badgeSuccess;
+    case 'warning':
+      return styles.badgeWarning;
+    case 'danger':
+      return styles.badgeDanger;
+    case 'info':
+      return styles.badgeInfo;
+    case 'accent':
+      return styles.badgeBrand;
+    default:
+      return styles.badgeNeutral;
+  }
 }
 
-function getStatusBadge(status: unknown): { className: string; label: string } {
-  const s = String(status || '').toLowerCase();
-  if (s === 'in progress') return { className: styles.badgeBrand, label: String(status) };
-  if (s === 'pending') return { className: styles.badgeWarning, label: String(status) };
-  if (s === 'escalated') return { className: styles.badgeDanger, label: String(status) };
-  if (s === 'fix completed') return { className: styles.badgeInfo, label: 'รอตรวจสอบ (Fix Completed)' };
-  return { className: styles.badgeNeutral, label: String(status || 'Open') };
+function getChipToneClass(tone: PortalProgressTone): string {
+  switch (tone) {
+    case 'success':
+      return styles.statusChipSuccess;
+    case 'warning':
+      return styles.statusChipWarning;
+    case 'danger':
+      return styles.statusChipDanger;
+    case 'info':
+      return styles.statusChipInfo;
+    case 'accent':
+      return styles.statusChipBrand;
+    default:
+      return styles.statusChipNeutral;
+  }
 }
 
-// 3-step visual progress stepper (รับเรื่องแล้ว -> กำลังแก้ไข -> เสร็จสิ้น)
-function ProgressStepper({ status }: { status: unknown }) {
-  const current = getProgressStep(status);
+// 4-step visual progress stepper (แจ้งปัญหา -> รับงาน/แก้ไข หรือ ติดปัญหา -> รอตรวจสอบ -> ปิดงานแล้ว)
+function ProgressStepper({ progress }: { progress: PortalTicketProgress }) {
+  const steps = [
+    { no: 1, label: 'แจ้งปัญหา' },
+    { no: 2, label: progress.step2Label },
+    { no: 3, label: 'รอตรวจสอบ' },
+    { no: 4, label: 'ปิดงานแล้ว' },
+  ];
+  const toneClass =
+    progress.tone === 'warning'
+      ? styles.stepperWarning
+      : progress.tone === 'info'
+        ? styles.stepperInfo
+        : progress.tone === 'success'
+          ? styles.stepperSuccess
+          : progress.tone === 'neutral'
+            ? styles.stepperNeutral
+            : undefined;
+
   return (
-    <ol className={styles.stepper} aria-label={`ความคืบหน้า: ${PROGRESS_STEPS[current - 1]}`}>
-      {PROGRESS_STEPS.map((label, index) => {
-        const stepNo = index + 1;
-        const done = stepNo < current || current === 3;
-        const isCurrent = stepNo === current && current !== 3;
+    <ol
+      className={clsx(styles.stepper, toneClass)}
+      aria-label={`ความคืบหน้า: ${progress.badgeLabel}`}
+    >
+      {steps.map((step) => {
+        const isAllDone = progress.stepIndex === 4 && !progress.isCanceled;
+        const done = isAllDone || step.no < progress.stepIndex;
+        const isCurrent = !isAllDone && step.no === progress.stepIndex;
         return (
           <li
-            key={label}
+            key={step.no}
             className={clsx(styles.step, done && styles.stepDone, isCurrent && styles.stepCurrent)}
             aria-current={isCurrent ? 'step' : undefined}
           >
             <span className={styles.stepDot} aria-hidden="true">
-              {done && <Check size={14} strokeWidth={3} />}
+              {done ? (
+                <Check size={13} strokeWidth={3} />
+              ) : isCurrent && progress.isPending ? (
+                <AlertTriangle size={12} strokeWidth={2.6} />
+              ) : isCurrent && progress.isEscalated ? (
+                <ArrowUpRight size={13} strokeWidth={2.6} />
+              ) : null}
             </span>
-            <span>{label}</span>
+            <span>{step.label}</span>
           </li>
         );
       })}
@@ -283,7 +332,7 @@ const PortalTicketCard = React.memo(function PortalTicketCard({
     );
   }
 
-  const badge = getStatusBadge(ticket.status);
+  const progress = getPortalTicketProgress(ticket);
 
   return (
     <Link href={href} className={styles.ticketLink}>
@@ -292,9 +341,38 @@ const PortalTicketCard = React.memo(function PortalTicketCard({
           <p className={styles.ticketNo}>#{ticket.ticket_no}</p>
           <p className={styles.ticketSubject}>{ticket.subject || 'แจ้งปัญหาทั่วไป'}</p>
         </div>
-        <span className={clsx(styles.badge, badge.className)}>{badge.label}</span>
+        <span className={clsx(styles.badge, getBadgeToneClass(progress.tone))}>
+          {progress.badgeLabel}
+        </span>
       </div>
-      <ProgressStepper status={ticket.status} />
+      <ProgressStepper progress={progress} />
+      <div className={styles.ticketStatusStrip} aria-label="สรุปสถานะใบงาน">
+        <span
+          className={clsx(
+            styles.statusChip,
+            progress.claimed.done ? styles.statusChipSuccess : styles.statusChipNeutral
+          )}
+        >
+          {progress.claimed.done ? (
+            <CheckCircle2 size={12} aria-hidden="true" />
+          ) : (
+            <Clock size={12} aria-hidden="true" />
+          )}
+          {progress.claimed.done ? 'รับงานแล้ว' : 'ยังไม่รับงาน'}
+        </span>
+        <span className={clsx(styles.statusChip, getChipToneClass(progress.issueState.tone))}>
+          {progress.isPending ? (
+            <AlertTriangle size={12} aria-hidden="true" />
+          ) : progress.isEscalated ? (
+            <ArrowUpRight size={12} aria-hidden="true" />
+          ) : null}
+          {progress.issueState.label}
+        </span>
+        <span className={clsx(styles.statusChip, getChipToneClass(progress.closureState.tone))}>
+          {progress.isPending ? <XCircle size={12} aria-hidden="true" /> : null}
+          {progress.closureState.label}
+        </span>
+      </div>
     </Link>
   );
 });
@@ -625,21 +703,23 @@ export default function PortalPage() {
     void import('@/lib/supabase').then(({ supabase }) => {
       if (!active) return;
       supabaseClient = supabase;
+      const triggerRefresh = () => {
+        if (refreshTimerRef.current) {
+          clearTimeout(refreshTimerRef.current);
+        }
+        refreshTimerRef.current = setTimeout(() => {
+          void fetchTickets(true);
+        }, 250);
+      };
       channel = supabase
-        .channel(`portal_tickets_${customerId}`)
+        .channel(`portal-customer-live-${customerId}`)
+        .on('broadcast', { event: 'ticket_status' }, triggerRefresh)
         .on('postgres_changes', {
           event: '*',
           schema: 'public',
           table: 'tickets',
           filter: `customer_id=eq.${customerId}`
-        }, () => {
-          if (refreshTimerRef.current) {
-            clearTimeout(refreshTimerRef.current);
-          }
-          refreshTimerRef.current = setTimeout(() => {
-            void fetchTickets(true);
-          }, 350);
-        })
+        }, triggerRefresh)
         .subscribe((status: string) => {
           console.log(`[Portal Realtime] Subscription status for customer ${customerId}:`, status);
         });
