@@ -115,8 +115,13 @@ export default function ProfileRegistrationModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    dialogRef.current?.focus();
-    if (!canDismiss || !onClose) return;
+    if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
+      dialogRef.current.focus();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !canDismiss || !onClose) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !submitting) {
         onClose();

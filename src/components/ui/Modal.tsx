@@ -48,7 +48,13 @@ export function Modal({
   const titleId = useId();
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -58,15 +64,17 @@ export function Modal({
     document.body.style.overflow = 'hidden';
 
     const dialogEl = dialogRef.current;
-    if (dialogEl) {
+    if (dialogEl && !dialogEl.contains(document.activeElement)) {
+      const autoFocusEl = dialogEl.querySelector<HTMLElement>('[autofocus]');
+      const firstBodyFocusable = bodyRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) || null;
       const firstFocusable = dialogEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-      (firstFocusable || dialogEl).focus();
+      (autoFocusEl || firstBodyFocusable || firstFocusable || dialogEl).focus();
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -94,7 +102,7 @@ export function Modal({
       document.body.style.overflow = prevOverflow;
       previousFocusRef.current?.focus();
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -140,7 +148,7 @@ export function Modal({
             </button>
           </div>
         )}
-        <div className={styles.modalBody}>{children}</div>
+        <div ref={bodyRef} className={styles.modalBody}>{children}</div>
         {footer ? <div className={styles.modalFooter}>{footer}</div> : null}
       </div>
     </div>
