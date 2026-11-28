@@ -22,13 +22,15 @@ import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { getStaffMessage, translateTicketPriority } from '@/lib/i18n/staff';
 import { supabase } from '@/lib/supabase';
 import {
-  isMissingTriageColumnError,
   WORKGROUP_CATEGORIES,
   type TicketImpactLevel,
   type TicketWorkgroupCategory,
 } from '@/lib/tickets/triage';
 import { compressImage } from '@/lib/utils/imageCompression';
-import { calculateSlaDeadline } from '@/lib/utils/slaUtils';
+import {
+  createInternalTicketAction,
+  getCreateTicketMetaAction,
+} from '@/modules/tickets/actions';
 import styles from '../tickets-workspace.module.css';
 
 export default function CreateInternalTicketPage() {
@@ -41,7 +43,8 @@ export default function CreateInternalTicketPage() {
   const subjectBtnId = useId();
 
   // Form State
-  const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [manualProjectId, setSelectedProjectId] = useState('');
+  const selectedProjectId = manualProjectId || activeProject?.id || projects[0]?.id || '';
   const [selectedHospitalId, setSelectedHospitalId] = useState('');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
@@ -58,7 +61,6 @@ export default function CreateInternalTicketPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [staffProfile, setStaffProfile] = useState<any>(null);
 
   const [isHospitalOpen, setIsHospitalOpen] = useState(false);
   const [isSubjectOpen, setIsSubjectOpen] = useState(false);
@@ -66,49 +68,33 @@ export default function CreateInternalTicketPage() {
   const subjectRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!selectedProjectId && (activeProject?.id || projects[0]?.id)) {
-      setSelectedProjectId(activeProject?.id || projects[0]?.id || '');
-    }
-  }, [activeProject?.id, projects, selectedProjectId]);
-
-  useEffect(() => {
     void ensureOrganizations();
   }, [ensureOrganizations]);
 
   useEffect(() => {
+    let cancelled = false;
     async function init() {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        const { data: p } = await supabase.from('profiles').select('*').eq('id', user.id).single();
-        setStaffProfile(p);
+      try {
+        const meta = await getCreateTicketMetaAction(selectedProjectId || null);
+        if (cancelled) return;
+        setOrganizations(meta.organizations.length > 0 ? meta.organizations : contextOrgs || []);
+        setSubjectTypes(
+          meta.subjectTypes.length > 0
+            ? meta.subjectTypes
+            : ['ลบ', 'แก้ไขออเดอร์', 'แจ้ง error', 'เรื่องอื่นๆ']
+        );
+      } catch (err) {
+        console.warn('Failed to load ticket creation metadata:', err);
+        if (!cancelled) {
+          setOrganizations(contextOrgs || []);
+          setSubjectTypes(['ลบ', 'แก้ไขออเดอร์', 'แจ้ง error', 'เรื่องอื่นๆ']);
+        }
       }
-
-      let orgQuery = supabase
-        .from('organizations')
-        .select('*')
-        .eq('is_active', true)
-        .order('name', { ascending: true });
-      let subjectQuery = supabase
-        .from('ticket_subject_types')
-        .select('name')
-        .eq('is_active', true)
-        .order('name', { ascending: true });
-      if (selectedProjectId) {
-        orgQuery = orgQuery.eq('project_id', selectedProjectId);
-        subjectQuery = subjectQuery.or(`project_id.is.null,project_id.eq.${selectedProjectId}`);
-      }
-
-      const [{ data: hData }, { data: subjectsRes }] = await Promise.all([orgQuery, subjectQuery]);
-
-      setOrganizations((hData && hData.length > 0 ? hData : contextOrgs) || []);
-      const subjects = subjectsRes?.map((s: any) => s.name) || [];
-      setSubjectTypes(
-        subjects.length > 0 ? subjects : ['ลบ', 'แก้ไขออเดอร์', 'แจ้ง error', 'เรื่องอื่นๆ']
-      );
     }
     void init();
+    return () => {
+      cancelled = true;
+    };
   }, [contextOrgs, selectedProjectId]);
 
   useEffect(() => {
@@ -191,141 +177,17 @@ export default function CreateInternalTicketPage() {
         }
       }
 
-      let staffCustomerId = null;
-      if (staffProfile?.id) {
-        const staffCustomerKey = `staff_${staffProfile.id}`;
-        let existingCustQuery = supabase
-          .from('customers')
-          .select('id')
-          .eq('line_user_id', staffCustomerKey);
-        if (selectedProjectId) {
-          existingCustQuery = existingCustQuery.eq('project_id', selectedProjectId);
-        }
-        const { data: existingCustomer } = await existingCustQuery.limit(1).maybeSingle();
-
-        if (existingCustomer) {
-          staffCustomerId = existingCustomer.id;
-        } else {
-          const customerInsert: Record<string, unknown> = {
-            line_user_id: staffCustomerKey,
-            display_name: `${staffProfile.full_name || 'Staff'} (Internal)`,
-            full_name: staffProfile.full_name || 'Internal Staff',
-            organization_id: selectedHospitalId,
-          };
-          if (selectedProjectId) {
-            customerInsert.project_id = selectedProjectId;
-          }
-          const { data: newCustomer } = await supabase
-            .from('customers')
-            .insert([customerInsert])
-            .select('id')
-            .single();
-
-          if (newCustomer) {
-            staffCustomerId = newCustomer.id;
-          }
-        }
-      }
-
-      const selectedProj = projects.find((p) => p.id === selectedProjectId);
-      const prefix = selectedProj?.code || 'TIC';
-      const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-      const tempNo = `${prefix}-${datePart}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-      let slaDueAt = null;
-      try {
-        let slaQuery = supabase
-          .from('sla_rules')
-          .select('response_time_minutes, resolution_time_minutes, project_id')
-          .eq('priority', priority);
-        if (selectedProjectId) {
-          slaQuery = slaQuery.or(`project_id.is.null,project_id.eq.${selectedProjectId}`);
-        }
-        const { data: slaRules } = await slaQuery;
-        const slaRule =
-          (slaRules || []).find((r: any) => r.project_id === selectedProjectId) ||
-          (slaRules || [])[0] ||
-          null;
-
-        if (slaRule) {
-          const duration = slaRule.resolution_time_minutes || slaRule.response_time_minutes || 60;
-          slaDueAt = calculateSlaDeadline(new Date(), duration).toISOString();
-        }
-      } catch (e) {
-        console.warn('SLA Calculation skipped:', e);
-      }
-
-      const ticketPayload: Record<string, unknown> = {
-        ticket_no: tempNo,
-        customer_id: staffCustomerId,
-        organization_id: selectedHospitalId,
-        subject: `[Private] ${subject}`,
-        description: description || subject,
-        status: 'New',
-        priority: priority,
-        assigned_agent_id: staffProfile?.id,
-        source: 'Internal',
-        sla_due_at: slaDueAt,
-        impact_level: impactLevel,
-        workgroup_category: workgroupCategory,
-        impact_description: impactDescription.trim() || null,
-      };
-      if (selectedProjectId) {
-        ticketPayload.project_id = selectedProjectId;
-      }
-
-      let insertResult = await supabase
-        .from('tickets')
-        .insert([ticketPayload])
-        .select()
-        .single();
-
-      if (insertResult.error && isMissingTriageColumnError(insertResult.error)) {
-        const legacyPayload = { ...ticketPayload };
-        delete legacyPayload.impact_level;
-        delete legacyPayload.workgroup_category;
-        delete legacyPayload.impact_description;
-        insertResult = await supabase
-          .from('tickets')
-          .insert([legacyPayload])
-          .select()
-          .single();
-      }
-
-      const { data: newTicket, error: ticketError } = insertResult;
-
-      if (ticketError) throw new Error(`สร้างใบงานไม่สำเร็จ: ${ticketError.message}`);
-
-      if (uploadedUrls.length > 0) {
-        await supabase.from('ticket_logs').insert([
-          {
-            ticket_id: newTicket.id,
-            action_type: 'create',
-            performer_id: staffProfile?.id,
-            note: `Internal Ticket created with ${uploadedUrls.length} attachments.\nURLs: ${uploadedUrls.join('\n')}`,
-          },
-        ]);
-
-        for (const url of uploadedUrls) {
-          await supabase.from('messages').insert([
-            {
-              ticket_id: newTicket.id,
-              sender_type: 'system',
-              content: url,
-              message_type: 'image',
-            },
-          ]);
-        }
-      } else {
-        await supabase.from('ticket_logs').insert([
-          {
-            ticket_id: newTicket.id,
-            action_type: 'create',
-            performer_id: staffProfile?.id,
-            note: `Internal Ticket created by ${staffProfile?.full_name}`,
-          },
-        ]);
-      }
+      const newTicket = await createInternalTicketAction({
+        organizationId: selectedHospitalId,
+        projectId: selectedProjectId || null,
+        subject: subject.trim(),
+        description: description.trim() || subject.trim(),
+        priority: priority as 'Low' | 'Medium' | 'High' | 'Critical',
+        impactLevel,
+        workgroupCategory,
+        impactDescription: impactDescription.trim() || null,
+        attachmentUrls: uploadedUrls,
+      });
 
       router.push(`/tickets/${newTicket.id}`);
     } catch (err: any) {

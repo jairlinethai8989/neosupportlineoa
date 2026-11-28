@@ -13,15 +13,13 @@ import { normalizeInboxMessage } from '@/lib/inbox/normalizers';
 import {
   claimInboxTicket,
   closeInboxConversation,
-  linkConversationToTicket,
   resolveInboxTicket,
   sendInboxAgentMessage,
 } from '@/lib/inbox/mutations';
 import {
-  getInboxTicketById,
-  getLatestInboxTicketForConversation,
-  listInboxMessagesPage,
-} from '@/lib/inbox/queries';
+  getInboxThreadAction,
+  listInboxMessagesPageAction,
+} from '@/modules/conversations/actions';
 import {
   getInboxActionFailedMessage,
   getInboxClaimSuccessToast,
@@ -86,17 +84,12 @@ export function prefetchInboxThread(conversation: InboxConversation) {
   if (inflightThreadPrefetches.has(conversation.id)) return;
 
   const ticketId = conversation.current_ticket_id || conversation.ticket_data?.id || null;
-  const task = Promise.all([
-    listInboxMessagesPage({
-      conversationId: conversation.id,
-      ticketId,
-      limit: MESSAGE_PAGE_SIZE,
-    }),
-    ticketId
-      ? getInboxTicketById(ticketId).catch(() => null)
-      : getLatestInboxTicketForConversation(conversation.id).catch(() => null),
-  ])
-    .then(([msgs, tkt]) => {
+  const task = getInboxThreadAction({
+    conversationId: conversation.id,
+    ticketId,
+    limit: MESSAGE_PAGE_SIZE,
+  })
+    .then(({ messages: msgs, ticket: tkt }) => {
       writeThreadCache(conversation.id, {
         messages: msgs,
         ticket: tkt,
@@ -213,16 +206,11 @@ export function useInboxConversation({
           return;
         }
 
-        const [initialPage, prefetchedTicket] = await Promise.all([
-          listInboxMessagesPage({
-            conversationId: selectedConversationId,
-            ticketId: threadTicketId,
-            limit: MESSAGE_PAGE_SIZE,
-          }),
-          prefetchedTicketId
-            ? getInboxTicketById(prefetchedTicketId).catch(() => null)
-            : Promise.resolve(null),
-        ]);
+        const { messages: initialPage, ticket: prefetchedTicket } = await getInboxThreadAction({
+          conversationId: selectedConversationId,
+          ticketId: prefetchedTicketId || threadTicketId,
+          limit: MESSAGE_PAGE_SIZE,
+        });
 
         if (cancelled) return;
 
@@ -255,13 +243,27 @@ export function useInboxConversation({
 
         let resolvedTicket: InboxTicket | null = null;
 
-        if (targetTicketId) {
-          const ticket =
-            targetTicketId === prefetchedTicketId && prefetchedTicket
-              ? prefetchedTicket
-              : await getInboxTicketById(targetTicketId);
+        if (prefetchedTicket) {
+          const ticket = { ...prefetchedTicket };
+          const activeAgent = agentRef.current;
+          if (
+            optimisticClaim &&
+            activeAgent &&
+            (targetTicketId === urlTicketId || targetTicketId === latestMessageTicketId)
+          ) {
+            ticket.assigned_agent_id = activeAgent.id;
+            ticket.status = 'In Progress';
+          }
+          resolvedTicket = ticket;
+        } else if (targetTicketId) {
+          const refetch = await getInboxThreadAction({
+            conversationId: selectedConversationId,
+            ticketId: targetTicketId,
+            limit: 1,
+          });
           if (cancelled) return;
-          if (ticket) {
+          if (refetch.ticket) {
+            const ticket = { ...refetch.ticket };
             const activeAgent = agentRef.current;
             if (
               optimisticClaim &&
@@ -285,10 +287,6 @@ export function useInboxConversation({
             issue_type: null,
             description: null,
           };
-        } else {
-          const conversationTicket = await getLatestInboxTicketForConversation(selectedConversationId);
-          if (cancelled) return;
-          resolvedTicket = conversationTicket || null;
         }
 
         setCurrentTicket(resolvedTicket);
@@ -449,7 +447,7 @@ export function useInboxConversation({
 
     setLoadingMoreMessages(true);
     try {
-      const olderPage = await listInboxMessagesPage({
+      const olderPage = await listInboxMessagesPageAction({
         conversationId: selectedChat.id,
         ticketId: currentTicket?.id || selectedChat.current_ticket_id || selectedChat.ticket_data?.id || null,
         limit: MESSAGE_PAGE_SIZE,
@@ -589,7 +587,12 @@ export function useInboxConversation({
     } catch (error: unknown) {
       // Network can fail after server successfully commits resolve.
       // Re-check ticket state once before showing failure.
-      const refreshedTicket = await getInboxTicketById(ticketId);
+      const refreshedThread = await getInboxThreadAction({
+        conversationId: selectedChat.id,
+        ticketId,
+        limit: 1,
+      }).catch(() => ({ messages: [], hasMore: false, ticket: null }));
+      const refreshedTicket = refreshedThread.ticket;
       const refreshedStatusLower = refreshedTicket?.status?.toLowerCase();
       const isActuallyResolved =
         refreshedStatusLower === 'resolved' ||

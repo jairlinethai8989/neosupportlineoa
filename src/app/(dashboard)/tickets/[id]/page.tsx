@@ -23,8 +23,15 @@ import styles from '../tickets-workspace.module.css';
 import {
   deleteMessageAction,
   closeConversationAction,
-  pushAgentReplyToLineAction,
+  sendAgentMessageAction,
 } from '@/app/actions/messageActions';
+import {
+  resolveActiveConversationForTicketAction,
+} from '@/modules/conversations/actions';
+import {
+  getTicketDetailBundleAction,
+  updateTicketFieldAction,
+} from '@/modules/tickets/actions';
 import { broadcastPortalMessageFromClient } from '@/lib/portal/realtimeBroadcastClient';
 import { compressImage } from '@/lib/utils/imageCompression';
 import { useNotificationActions } from '@/contexts/NotificationContext';
@@ -517,150 +524,32 @@ export default function StaffTicketDetailPage() {
 
   const resolveConversationForTicket = useCallback(async (customerId: string | null) => {
     if (!ticketId) return null;
-
-    const { data: convByTicket } = await supabase
-      .from('conversations')
-      .select('id, status')
-      .eq('current_ticket_id', ticketId)
-      .maybeSingle();
-
-    if (convByTicket && isActiveConversationStatus(convByTicket.status)) {
-      return convByTicket.id;
-    }
-
-    if (!customerId) return null;
-
-    const { data: convByCustomer } = await supabase
-      .from('conversations')
-      .select('id, status')
-      .eq('customer_id', customerId)
-      .eq('status', 'active')
-      .maybeSingle();
-
-    if (convByCustomer && isActiveConversationStatus(convByCustomer.status)) {
-      return convByCustomer.id;
-    }
-
-    return null;
+    return resolveActiveConversationForTicketAction(ticketId, customerId);
   }, [ticketId]);
 
   const fetchData = useCallback(async () => {
     if (!ticketId) return;
 
     try {
-      // Fast path: single round-trip Postgres RPC bundle (ticket + conversation + messages + logs + resolver)
-      const rpcRes = await supabase.rpc('get_ticket_detail_bundle', {
-        p_ticket_id: ticketId,
-      });
+      // Phase 3 Server-First Data Gateway: single authorized server action
+      // (replaces browser RPC + 5 direct browser fallback table queries)
+      const bundle = await getTicketDetailBundleAction(ticketId);
 
-      if (!rpcRes.error && rpcRes.data) {
-        const bundle = (
-          typeof rpcRes.data === 'string' ? JSON.parse(rpcRes.data) : rpcRes.data
-        ) as {
-          ticket?: TicketDetailTicket | null;
-          conversation_id?: string | null;
-          messages?: TicketDetailMessage[];
-          logs?: TicketDetailLog[];
-          resolver_profile?: { full_name?: string; signature_url?: string | null } | null;
-        };
-
-        if (bundle.ticket) {
-          setTicket(bundle.ticket);
-          setStatus(bundle.ticket.status || '');
-          setPriority(bundle.ticket.priority || '');
-          setSelectedDept(bundle.ticket.current_department_id || '');
-          setSelectedModule(bundle.ticket.module || '');
-
-          const cid = bundle.conversation_id || null;
-          setConversationId(cid);
-          conversationIdRef.current = cid;
-          setIsChatActive(Boolean(cid));
-          setLogs(Array.isArray(bundle.logs) ? bundle.logs : []);
-          setMessages(Array.isArray(bundle.messages) ? bundle.messages : []);
-          setResolverProfile(
-            bundle.resolver_profile?.full_name
-              ? {
-                  full_name: bundle.resolver_profile.full_name,
-                  signature_url: bundle.resolver_profile.signature_url ?? null,
-                }
-              : null
-          );
-          await fetchStaticMeta();
-          return;
-        }
-      }
-
-      // Parallel fallback (eliminates 3-step serial waterfall even before SQL RPC is applied)
-      const [ticketRes, logResult, directConvRes, ticketMessagesRes] = await Promise.all([
-        supabase
-          .from('tickets')
-          .select(ticketDetailSelect)
-          .eq('id', ticketId)
-          .maybeSingle(),
-        supabase
-          .from('ticket_logs')
-          .select(ticketDetailLogSelect)
-          .eq('ticket_id', ticketId)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('conversations')
-          .select('id, status')
-          .eq('current_ticket_id', ticketId)
-          .maybeSingle(),
-        supabase
-          .from('messages')
-          .select(ticketDetailMessageSelect)
-          .eq('ticket_id', ticketId)
-          .order('created_at', { ascending: true }),
-      ]);
-
-      if (ticketRes.error) throw ticketRes.error;
-      if (ticketRes.data) {
-        const normalizedTicket = ticketRes.data as unknown as TicketDetailTicket;
+      if (bundle.ticket) {
+        const normalizedTicket = bundle.ticket as unknown as TicketDetailTicket;
         setTicket(normalizedTicket);
         setStatus(normalizedTicket.status || '');
         setPriority(normalizedTicket.priority || '');
         setSelectedDept(normalizedTicket.current_department_id || '');
         setSelectedModule(normalizedTicket.module || '');
 
-        if (logResult.data) {
-          setLogs(logResult.data as TicketDetailLog[]);
-        }
-
-        const directConvId =
-          directConvRes.data && isActiveConversationStatus(directConvRes.data.status)
-            ? directConvRes.data.id
-            : null;
-        const resolveLog = (logResult.data || []).find((log) => log.action_type === 'resolve');
-
-        const [resolvedConvId, resolverRes] = await Promise.all([
-          directConvId
-            ? Promise.resolve(directConvId)
-            : resolveConversationForTicket(normalizedTicket.customer_id),
-          resolveLog?.performer_id
-            ? supabase
-                .from('profiles')
-                .select('full_name, signature_url')
-                .eq('id', resolveLog.performer_id)
-                .single()
-            : Promise.resolve({ data: null }),
-        ]);
-
-        setResolverProfile(resolverRes.data || null);
-        setConversationId(resolvedConvId);
-        conversationIdRef.current = resolvedConvId;
-        setIsChatActive(Boolean(resolvedConvId));
-
-        if (resolvedConvId) {
-          const { data: messageData } = await supabase
-            .from('messages')
-            .select(ticketDetailMessageSelect)
-            .or(`ticket_id.eq.${ticketId},conversation_id.eq.${resolvedConvId}`)
-            .order('created_at', { ascending: true });
-          setMessages((messageData || []) as TicketDetailMessage[]);
-        } else {
-          setMessages((ticketMessagesRes.data || []) as TicketDetailMessage[]);
-        }
+        const cid = bundle.conversation_id || null;
+        setConversationId(cid);
+        conversationIdRef.current = cid;
+        setIsChatActive(Boolean(cid));
+        setLogs((bundle.logs || []) as unknown as TicketDetailLog[]);
+        setMessages((bundle.messages || []) as unknown as TicketDetailMessage[]);
+        setResolverProfile(bundle.resolver_profile || null);
       }
 
       await fetchStaticMeta();
@@ -669,7 +558,7 @@ export default function StaffTicketDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [addToast, fetchStaticMeta, resolveConversationForTicket, ticketId]);
+  }, [addToast, fetchStaticMeta, ticketId]);
 
   useEffect(() => {
     void fetchData();
@@ -809,13 +698,11 @@ export default function StaffTicketDetailPage() {
     async (field: 'status' | 'priority' | 'department' | 'module', value: string) => {
       if (!ticketId) return;
 
-      const dbField = field === 'department' ? 'current_department_id' : field;
-
       try {
         if (field === 'status') {
           await ticketService.updateStatus(ticketId, value);
         } else {
-          await supabase.from('tickets').update({ [dbField]: value }).eq('id', ticketId);
+          await updateTicketFieldAction({ ticketId, field, value });
         }
 
         addToast({
@@ -851,30 +738,14 @@ export default function StaffTicketDetailPage() {
     setSending(true);
 
     try {
-      const { data: inserted, error } = await supabase
-        .from('messages')
-        .insert([
-          {
-            conversation_id: conversationId,
-            ticket_id: ticketId,
-            sender_type: 'agent',
-            staff_id: user?.id,
-            message_type: 'text',
-            content,
-          },
-        ])
-        .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
-        .single();
-      if (error) throw error;
+      const inserted = await sendAgentMessageAction(
+        conversationId,
+        ticketId,
+        content,
+        'text'
+      );
       if (inserted) {
         void broadcastPortalMessageFromClient(ticketId, inserted);
-      }
-      if (conversationId) {
-        void supabase
-          .from('conversations')
-          .update({ last_message_at: new Date().toISOString() })
-          .eq('id', conversationId);
-        void pushAgentReplyToLineAction(conversationId, ticketId, content, 'text').catch(() => {});
       }
       setMessages((prev) => prev.filter((message) => message.id !== optimisticMessage.id));
     } catch (error) {
@@ -918,26 +789,15 @@ export default function StaffTicketDetailPage() {
       } = supabase.storage.from('chat_media').getPublicUrl(fileName);
 
       const msgType = contentType.startsWith('image/') ? 'image' : 'file';
-      const { data: insertedFileMsg } = await supabase
-        .from('messages')
-        .insert([
-          {
-            conversation_id: conversationId,
-            ticket_id: ticketId,
-            sender_type: 'agent',
-            staff_id: user?.id,
-            message_type: msgType,
-            content: publicUrl,
-            media_path: publicUrl,
-          },
-        ])
-        .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
-        .single();
+      const insertedFileMsg = await sendAgentMessageAction(
+        conversationId,
+        ticketId,
+        publicUrl,
+        msgType,
+        contentType
+      );
       if (insertedFileMsg) {
         void broadcastPortalMessageFromClient(ticketId, insertedFileMsg);
-      }
-      if (conversationId) {
-        void pushAgentReplyToLineAction(conversationId, ticketId, publicUrl, msgType).catch(() => {});
       }
     } catch (error) {
       addToast(getTicketDetailActionFailedToast('upload file', error));
@@ -945,7 +805,7 @@ export default function StaffTicketDetailPage() {
       setSending(false);
       if (adminFileRef.current) adminFileRef.current.value = '';
     }
-  }, [addToast, conversationId, ticketId, user?.id]);
+  }, [addToast, conversationId, ticketId]);
 
 
 
@@ -983,32 +843,19 @@ export default function StaffTicketDetailPage() {
         data: { publicUrl },
       } = supabase.storage.from('chat_media').getPublicUrl(fileName);
 
-      // 3. Insert message only after confirmed upload
-      const { data: insertedEditedMsg, error: messageError } = await supabase
-        .from('messages')
-        .insert([
-          {
-            conversation_id: conversationId,
-            ticket_id: ticketId,
-            sender_type: 'agent',
-            staff_id: user?.id,
-            message_type: 'image',
-            content: publicUrl,
-            media_path: publicUrl,
-          },
-        ])
-        .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
-        .single();
-      
-      if (messageError) throw messageError;
+      // 4. Insert message via Server Action only after confirmed upload
+      const insertedEditedMsg = await sendAgentMessageAction(
+        conversationId,
+        ticketId,
+        publicUrl,
+        'image',
+        contentType
+      );
       if (insertedEditedMsg) {
         void broadcastPortalMessageFromClient(ticketId, insertedEditedMsg);
       }
-      if (conversationId) {
-        void pushAgentReplyToLineAction(conversationId, ticketId, publicUrl, 'image').catch(() => {});
-      }
 
-      // 4. Close modal only after success
+      // 5. Close modal only after success
       setShowEditor(false);
       setEditingImage(null);
     } catch (error) {
@@ -1017,7 +864,7 @@ export default function StaffTicketDetailPage() {
     } finally {
       setSending(false);
     }
-  }, [addToast, conversationId, ticketId, user?.id]);
+  }, [addToast, conversationId, ticketId]);
 
   const handleDeleteMessage = useCallback(async (messageId: string) => {
     if (!confirmTicketDetailDeleteMessage()) return;
@@ -1054,21 +901,16 @@ export default function StaffTicketDetailPage() {
 
     setUpdating(true);
     try {
-      const updatedTicket = await ticketService.resolve(ticketId, user.id, resSummary, selectedModule, selectedIssueType);
+      const updatedTicket = await ticketService.resolve(
+        ticketId,
+        user.id,
+        resSummary,
+        selectedModule,
+        selectedIssueType,
+        conversationId || undefined
+      );
       const newStatus = updatedTicket?.status || 'Resolved';
 
-      if (conversationId) {
-        const surveyLink = `${window.location.origin}/survey/${ticketId}`;
-        await supabase.from('messages').insert([
-          {
-            conversation_id: conversationId,
-            ticket_id: ticketId,
-            sender_type: 'system',
-            staff_id: user.id,
-            content: getTicketDetailSystemResolveMessage(resSummary, selectedModule, surveyLink),
-          },
-        ]);
-      }
       addToast(getTicketDetailResolvedToast(ticket.ticket_no, newStatus === 'Fix Completed'));
       setShowResolveModal(false);
       setTicket((prev) => (prev ? { ...prev, ...updatedTicket } : prev));
@@ -1083,7 +925,6 @@ export default function StaffTicketDetailPage() {
     addToast,
     conversationId,
     fetchData,
-    isChatActive,
     resSummary,
     selectedIssueType,
     selectedModule,

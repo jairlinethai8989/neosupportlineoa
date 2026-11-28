@@ -14,7 +14,10 @@ import {
 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { DateTime } from 'luxon';
-import { supabase } from '@/lib/supabase';
+import {
+  exportAnalyticsTicketsAction,
+  getAnalyticsDashboardAction,
+} from '@/modules/reporting/actions';
 import { exportDashboardAsPDF, printDataTable } from '@/lib/utils/exportUtils';
 import Skeleton from '@/components/ui/Skeleton';
 import {
@@ -128,13 +131,11 @@ export default function AdvancedAnalyticsPage() {
         sla_data: [],
       };
     }
-    const { data, error } = await supabase.rpc('get_analytics_dashboard_v2', {
-      start_date: dateRange.start,
-      end_date: dateRange.end,
-      p_project_ids: effectiveProjectIds,
+    return getAnalyticsDashboardAction({
+      startDate: dateRange.start || DateTime.now().minus({ months: 1 }).toISODate()!,
+      endDate: dateRange.end || DateTime.now().toISODate()!,
+      projectIds: effectiveProjectIds,
     });
-    if (error) throw error;
-    return data;
   };
 
   const currentKey = projectsLoaded
@@ -189,23 +190,11 @@ export default function AdvancedAnalyticsPage() {
     let currentTickets = tickets;
     if (!currentTickets.length) {
       try {
-        const { data, error } = await supabase
-          .from('tickets')
-          .select(`
-            id,
-            ticket_no,
-            subject,
-            status,
-            priority,
-            created_at,
-            resolved_at
-          `)
-          .gte('created_at', dateRange.start)
-          .lte('created_at', dateRange.end)
-          .order('created_at', { ascending: false })
-          .limit(5000);
-
-        if (error) throw error;
+        const data = await exportAnalyticsTicketsAction({
+          startDate: dateRange.start || DateTime.now().minus({ months: 1 }).toISODate()!,
+          endDate: dateRange.end || DateTime.now().toISODate()!,
+          projectIds: effectiveProjectIds,
+        });
         currentTickets = data || [];
         setTickets(currentTickets);
       } catch (err) {

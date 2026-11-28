@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
-import { supabase } from '@/lib/supabase';
 import { useAppContext } from '@/contexts/AppContext';
+import { updateMyProfileQuickRepliesAction } from '@/modules/conversations/actions';
 import type { InboxAgent } from '@/types/inbox';
 
 const fallbackModules = [
@@ -49,19 +49,15 @@ export function useInboxProfileSettings() {
   }) {
     if (!agent?.id) return;
 
-    const payload: Record<string, unknown> = {};
-
     if (updates.quickReplies) {
-      payload.quick_replies = updates.quickReplies;
       setPersonalQuickReplies(updates.quickReplies);
     }
 
     if (updates.resolutionTemplates) {
-      payload.resolution_templates = updates.resolutionTemplates;
       setPersonalResTemplates(updates.resolutionTemplates);
     }
 
-    await supabase.from('profiles').update(payload).eq('id', agent.id);
+    await updateMyProfileQuickRepliesAction(updates);
   }
 
   async function handleAddCanned() {

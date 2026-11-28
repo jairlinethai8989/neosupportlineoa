@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useNotificationActions, useNotificationDbEvent } from '@/contexts/NotificationContext';
 import { useAppContext } from '@/contexts/AppContext';
-import { supabase } from '@/lib/supabase';
 import { normalizeTicketWorkspaceTicket } from '@/lib/tickets/normalizers';
 import {
   getTicketWorkspaceActiveConversationToast,
@@ -16,12 +15,11 @@ import {
   getTicketWorkspaceResolveSuccessToast,
 } from '@/lib/tickets/feedback';
 import { claimWorkspaceTicket, resolveWorkspaceTicket } from '@/lib/tickets/mutations';
+import { getTicketWorkspaceUser } from '@/lib/tickets/queries';
 import {
-  getTicketWorkspaceTicketById,
-  getTicketWorkspaceUser,
-  listTicketWorkspaceConversationsByTicketIds,
-  listTicketWorkspaceTickets,
-} from '@/lib/tickets/queries';
+  getWorkspaceTicketByIdAction,
+  listWorkspaceTicketsAction,
+} from '@/modules/tickets/actions';
 import type { InitialTicketsWorkspaceBootstrap } from '@/lib/server/ticketsWorkspaceBootstrap';
 import type {
   TicketWorkspaceConversation,
@@ -354,16 +352,17 @@ export function useTicketWorkspace(
     const errors: string[] = [];
 
     try {
-      const ticketResult = await listTicketWorkspaceTickets({
-        fromIso,
-        toIso,
-        limit: WORKSPACE_TICKETS_PAGE_SIZE + 1,
-        page: ticketPage,
-        searchTerm,
-        sortKey: sortConfig.key,
-        sortDirection: sortConfig.direction,
-        projectIds: effectiveProjectIds,
-      });
+      const { tickets: ticketResult, conversations: pageConversations } =
+        await listWorkspaceTicketsAction({
+          fromIso,
+          toIso,
+          limit: WORKSPACE_TICKETS_PAGE_SIZE + 1,
+          page: ticketPage,
+          searchTerm,
+          sortKey: sortConfig.key,
+          sortDirection: sortConfig.direction,
+          projectIds: effectiveProjectIds,
+        });
       const pageTickets = ticketResult.slice(0, WORKSPACE_TICKETS_PAGE_SIZE);
       const hasNext = ticketResult.length > WORKSPACE_TICKETS_PAGE_SIZE;
       setHasNextTicketPage(hasNext);
@@ -371,11 +370,6 @@ export function useTicketWorkspace(
       const cache = getOrInitializeCache();
       cache.hasNextPageByPage.set(ticketPage, hasNext);
 
-      const ticketIds = pageTickets.map((ticket) => ticket.id);
-      const customerIds = pageTickets
-        .map((ticket) => ticket.customer_id)
-        .filter((id): id is string => Boolean(id));
-      
       const now = Date.now();
       for (const [ticketId, expiresAt] of pendingRealtimeTicketIdsRef.current.entries()) {
         if (expiresAt <= now) {
@@ -383,10 +377,9 @@ export function useTicketWorkspace(
         }
       }
 
-      if (isSilent) {
-        const pageConversations = await listTicketWorkspaceConversationsByTicketIds(ticketIds, customerIds);
-        setConversations(pageConversations);
+      setConversations(pageConversations);
 
+      if (isSilent) {
         const pendingRealtimeTicketIds = new Set(pendingRealtimeTicketIdsRef.current.keys());
         setTickets((previousTickets) =>
           mergeWorkspaceTicketsForSilentRefresh(
@@ -399,19 +392,8 @@ export function useTicketWorkspace(
           )
         );
       } else {
-        // Unblock UI immediately for tickets
         setTickets(pageTickets);
         setLoading(false);
-
-        // Fetch conversations asynchronously without blocking the UI
-        listTicketWorkspaceConversationsByTicketIds(ticketIds, customerIds)
-          .then((pageConversations) => {
-            setConversations(pageConversations);
-          })
-          .catch((err) => {
-            console.error('Fetch conversations error:', err);
-            setDebugError(err instanceof Error ? err.message : 'Failed to load conversations');
-          });
       }
     } catch (error) {
       console.error('Fetch tickets/conversations error:', error);
@@ -449,12 +431,12 @@ export function useTicketWorkspace(
         setTickets((previousTickets) => upsertWorkspaceTicket(previousTickets, fallbackTicket));
       }
 
-      // 2. Fetch full data (with relations) and retry logic for replica delays
+      // 2. Fetch full data (with relations) via server action with retry for replica delays
       try {
         let latestTicket = null;
         for (let i = 0; i < 2; i++) {
           try {
-            latestTicket = await getTicketWorkspaceTicketById(ticketId);
+            latestTicket = await getWorkspaceTicketByIdAction(ticketId);
             if (latestTicket) break;
             if (i < 1) await new Promise((resume) => setTimeout(resume, 1500));
           } catch (err) {

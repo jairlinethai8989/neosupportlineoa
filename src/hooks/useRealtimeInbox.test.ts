@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { InboxConversation } from '@/types/inbox';
+
+vi.mock('@/modules/conversations/actions', () => ({
+  listInboxConversationsAction: vi.fn(),
+  getInboxConversationByIdAction: vi.fn(),
+}));
+
 import { isConversationActiveLike, sortConversations, upsertConversation } from './useRealtimeInbox';
 
 function makeConversation(

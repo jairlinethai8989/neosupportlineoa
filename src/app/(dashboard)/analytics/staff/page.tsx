@@ -6,8 +6,12 @@ import dynamic from 'next/dynamic';
 import { useAppContext } from '@/contexts/AppContext';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { useNotificationContext } from '@/contexts/NotificationContext';
-import { analyticsQueries, type AgentAnalyticsData } from '@/lib/tickets/analyticsQueries';
-import { supabase } from '@/lib/supabase';
+import {
+  getAgentAnalyticsAction,
+  getTeamAnalyticsAction,
+  listAnalyticsStaffProfilesAction,
+} from '@/modules/reporting/actions';
+import type { AgentAnalyticsData } from '@/modules/reporting/metrics';
 import { DateTime } from 'luxon';
 import type { TeamMemberStats } from './StaffAnalyticsDashboard';
 import { Button, Card, CardBody, EmptyState, PageHeader } from '@/components/ui';
@@ -69,12 +73,7 @@ export default function StaffAnalyticsPage() {
 
   const fetchStaffList = useCallback(async () => {
     try {
-      const { data: profiles, error } = await supabase
-        .from('profiles')
-        .select('id, full_name, role, status')
-        .order('full_name', { ascending: true });
-
-      if (error) throw error;
+      const profiles = await listAnalyticsStaffProfilesAction();
       setStaffList(profiles || []);
 
       if (profiles && profiles.length > 0) {
@@ -102,8 +101,15 @@ export default function StaffAnalyticsPage() {
       setLoadingStats(true);
       try {
         const [stats, tStats] = await Promise.all([
-          analyticsQueries.getAgentAnalytics(agentId, dateRange.start, dateRange.end),
-          analyticsQueries.getTeamAnalytics(dateRange.start, dateRange.end),
+          getAgentAnalyticsAction({
+            agentId,
+            startDate: dateRange.start,
+            endDate: dateRange.end,
+          }),
+          getTeamAnalyticsAction({
+            startDate: dateRange.start,
+            endDate: dateRange.end,
+          }),
         ]);
         setData(stats);
         setTeamStats(tStats);

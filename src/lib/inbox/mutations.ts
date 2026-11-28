@@ -1,15 +1,16 @@
 import {
   closeConversationAction,
   deleteMessageAction,
-  pushAgentReplyToLineAction,
+  sendAgentMessageAction,
+  sendSystemMessageAction,
 } from '@/app/actions/messageActions';
+import { linkConversationToTicketAction } from '@/modules/conversations/actions';
 import { ticketService } from '@/lib/services/ticketService';
 import { supabase } from '@/lib/supabase';
 import { normalizeInboxTicket } from '@/lib/inbox/normalizers';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import type { InboxTicket } from '@/types/inbox';
 import { compressImage } from '@/lib/utils/imageCompression';
-import { broadcastPortalMessageFromClient } from '@/lib/portal/realtimeBroadcastClient';
 
 export interface InboxDeleteMessageResult {
   success: boolean;
@@ -41,132 +42,19 @@ export async function sendInboxAgentMessage(input: {
   mediaMimeType?: string;
   isInternal?: boolean;
 }) {
-  const messageType = input.messageType || 'text';
-  const isInternal = Boolean(input.isInternal);
-  const baseMessage = {
-    conversation_id: input.conversationId,
-    ticket_id: input.ticketId,
-    sender_type: 'agent',
-    staff_id: input.staffId,
-    content: messageType === 'text' ? input.content : `[${messageType.toUpperCase()} Attachment]`,
-    message_type: messageType,
-    is_internal: isInternal,
-  };
-  const messageWithMedia =
-    messageType === 'text'
-      ? baseMessage
-      : {
-          ...baseMessage,
-          media_path: input.content,
-          media_mime_type: input.mediaMimeType || null,
-        };
-
-  const messageSelectCols =
-    'id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at';
-
-  let { data: insertedMessage, error: insertError } = await supabase
-    .from('messages')
-    .insert([messageWithMedia])
-    .select(messageSelectCols)
-    .single();
-
-  if (
-    insertError?.code === 'PGRST204' &&
-    /media_mime_type/i.test(insertError.message || '') &&
-    messageType !== 'text'
-  ) {
-    const retry = await supabase
-      .from('messages')
-      .insert([
-        {
-          ...baseMessage,
-          media_path: input.content,
-        },
-      ])
-      .select('id, conversation_id, ticket_id, sender_type, content, media_path, message_type, is_internal, created_at')
-      .single();
-    insertedMessage = retry.data ? { ...retry.data, media_mime_type: null } : null;
-    insertError = retry.error;
-  }
-
-  if (
-    insertError?.code === 'PGRST204' &&
-    /media_path/i.test(insertError.message || '') &&
-    messageType !== 'text'
-  ) {
-    // Legacy schema fallback: keep media URL in content when media_path column is unavailable.
-    // This keeps image/file send working on environments where messages.media_path is not deployed yet.
-    const retry = await supabase
-      .from('messages')
-      .insert([
-        {
-          ...baseMessage,
-          content: input.content,
-        },
-      ])
-      .select('id, conversation_id, ticket_id, sender_type, content, message_type, is_internal, created_at')
-      .single();
-    insertedMessage = retry.data
-      ? { ...retry.data, media_path: input.content, media_mime_type: null }
-      : null;
-    insertError = retry.error;
-  }
-
-  if (insertError) {
-    const detailSuffix = [
-      insertError.code ? `code=${insertError.code}` : null,
-      insertError.details || null,
-      insertError.hint || null,
-    ]
-      .filter(Boolean)
-      .join(' | ');
-    throw new Error(
-      detailSuffix ? `${insertError.message} (${detailSuffix})` : insertError.message
-    );
-  }
-
-  if (!isInternal) {
-    // Instant customer portal delivery (~150ms) via Realtime Broadcast (bypasses anon RLS)
-    if (input.ticketId && insertedMessage) {
-      void broadcastPortalMessageFromClient(input.ticketId, insertedMessage);
-    }
-
-    const { error: updateError } = await supabase
-      .from('conversations')
-      .update({ last_message_at: new Date().toISOString() })
-      .eq('id', input.conversationId);
-
-    if (updateError) {
-      // Do not fail send flow when metadata timestamp update is blocked (e.g., RLS).
-      console.warn('Inbox: last_message_at update skipped:', updateError);
-    }
-    void pushAgentReplyToLineAction(
-      input.conversationId,
-      input.ticketId,
-      input.content,
-      messageType
-    ).catch((err) => {
-      console.warn('Inbox: outbound LINE push skipped:', err);
-    });
-  }
+  await sendAgentMessageAction(
+    input.conversationId,
+    input.ticketId,
+    input.content,
+    input.messageType || 'text',
+    input.mediaMimeType,
+    Boolean(input.isInternal)
+  );
   return { success: true as const };
 }
 
 export async function sendInboxSystemMessage(conversationId: string, content: string) {
-  const { error } = await supabase.from('messages').insert([
-    {
-      conversation_id: conversationId,
-      sender_type: 'system',
-      content,
-      message_type: 'text',
-    },
-  ]);
-  if (error) {
-    const detailSuffix = [error.code ? `code=${error.code}` : null, error.details || null, error.hint || null]
-      .filter(Boolean)
-      .join(' | ');
-    throw new Error(detailSuffix ? `${error.message} (${detailSuffix})` : error.message);
-  }
+  await sendSystemMessageAction(conversationId, content);
   invalidateAllPreviewCaches();
   return { success: true as const };
 }
@@ -201,26 +89,7 @@ export async function resolveInboxTicket(input: ResolveInboxTicketInput & { conv
 }
 
 export async function linkConversationToTicket(conversationId: string, ticketId: string) {
-  const { data: duplicateActiveConversation, error: duplicateCheckError } = await supabase
-    .from('conversations')
-    .select('id')
-    .eq('current_ticket_id', ticketId)
-    .eq('status', 'active')
-    .neq('id', conversationId)
-    .limit(1)
-    .maybeSingle();
-
-  if (duplicateCheckError) throw duplicateCheckError;
-  if (duplicateActiveConversation) {
-    throw new Error('Ticket is already linked to another active conversation');
-  }
-
-  const { error } = await supabase
-    .from('conversations')
-    .update({ current_ticket_id: ticketId })
-    .eq('id', conversationId);
-
-  if (error) throw error;
+  await linkConversationToTicketAction({ conversationId, ticketId });
   invalidateAllPreviewCaches();
 }
 

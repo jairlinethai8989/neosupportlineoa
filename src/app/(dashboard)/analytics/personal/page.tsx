@@ -17,7 +17,8 @@ import {
 import Link from 'next/link';
 import { useAppContext } from '@/contexts/AppContext';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
-import { analyticsQueries, type AgentAnalyticsData } from '@/lib/tickets/analyticsQueries';
+import { getAgentAnalyticsAction } from '@/modules/reporting/actions';
+import type { AgentAnalyticsData } from '@/modules/reporting/metrics';
 import { DateTime } from 'luxon';
 import {
   ResponsiveContainer,
@@ -68,7 +69,11 @@ export default function PersonalAnalyticsPage() {
       else setLoading(true);
 
       try {
-        const statsData = await analyticsQueries.getAgentAnalytics(userProfile.id, dateRange.start, dateRange.end);
+        const statsData = await getAgentAnalyticsAction({
+          agentId: userProfile.id,
+          startDate: dateRange.start,
+          endDate: dateRange.end,
+        });
         setData(statsData);
       } catch (err) {
         console.error('Failed to fetch personal analytics:', err);

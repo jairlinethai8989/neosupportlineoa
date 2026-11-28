@@ -18,7 +18,10 @@ import {
 import Link from 'next/link';
 import { useAppContext } from '@/contexts/AppContext';
 import { useNotificationContext } from '@/contexts/NotificationContext';
-import { supabase } from '@/lib/supabase';
+import {
+  getEvaluation360BundleAction,
+  listAnalyticsStaffProfilesAction,
+} from '@/modules/reporting/actions';
 import { DateTime } from 'luxon';
 import {
   Button,
@@ -111,12 +114,7 @@ export default function Evaluation360Page() {
 
   const fetchStaffList = useCallback(async () => {
     try {
-      const { data: profiles, error } = await supabase
-        .from('profiles')
-        .select('id, full_name, role, status')
-        .order('full_name', { ascending: true });
-
-      if (error) throw error;
+      const profiles = await listAnalyticsStaffProfilesAction();
       setStaffList(profiles || []);
 
       if (profiles && profiles.length > 0) {
@@ -139,95 +137,26 @@ export default function Evaluation360Page() {
 
   const fetchAgentRealStats = useCallback(
     async (agentId: string) => {
-      if (!agentId) return;
+      if (!agentId || !period) return;
       setLoadingStats(true);
       try {
-        const { data: tickets, error } = await supabase
-          .from('tickets')
-          .select('id, status, created_at, updated_at, priority, csat_score:csat_surveys(score)')
-          .eq('assigned_agent_id', agentId)
-          .gte('created_at', dateRange.start)
-          .lte('created_at', dateRange.end);
-
-        if (error) throw error;
-
-        const totalClaimed = tickets?.length || 0;
-        const resolvedCount = tickets?.filter((t) => t.status === 'Resolved' || t.status === 'Closed').length || 0;
-
-        let resolvedHoursSum = 0;
-        let resolvedWithTimeCount = 0;
-        let slaCompliantCount = 0;
-        let reworkCount = 0;
-
-        tickets?.forEach((t) => {
-          if (t.created_at && t.updated_at && (t.status === 'Resolved' || t.status === 'Closed')) {
-            const hours = (new Date(t.updated_at).getTime() - new Date(t.created_at).getTime()) / (1000 * 60 * 60);
-            resolvedHoursSum += hours;
-            resolvedWithTimeCount++;
-            const isHighCritical = t.priority === 'Critical' || t.priority === 'High';
-            if (isHighCritical && hours <= 4) slaCompliantCount++;
-            else if (!isHighCritical && hours <= 24) slaCompliantCount++;
-          }
-          if (t.status === 'Rejected' || t.status === 'Escalated') {
-            reworkCount++;
-          }
+        const bundle = await getEvaluation360BundleAction({
+          agentId,
+          startDate: dateRange.start,
+          endDate: dateRange.end,
+          period,
+          evaluatorRole,
         });
 
-        const avgResolutionTime = resolvedWithTimeCount > 0 ? parseFloat((resolvedHoursSum / resolvedWithTimeCount).toFixed(1)) : 0;
-        const slaComplianceRate = resolvedCount > 0 ? Math.round((slaCompliantCount / resolvedCount) * 100) : 100;
-        const reworkRate = totalClaimed > 0 ? Math.round((reworkCount / totalClaimed) * 100) : 0;
-
-        let csatSum = 0;
-        let csatCount = 0;
-
-        interface CsatScoreField {
-          csat_score?: { score: number }[] | { score: number } | null;
-        }
-
-        tickets?.forEach((t) => {
-          const scoreData = (t as unknown as CsatScoreField).csat_score;
-          const score = Array.isArray(scoreData) ? scoreData[0]?.score : scoreData?.score;
-          if (score) {
-            csatSum += score;
-            csatCount++;
-          }
-        });
-        const avgCsat = csatCount > 0 ? parseFloat((csatSum / csatCount).toFixed(2)) : 0;
-
-        setKpiStats({
-          totalClaimed,
-          resolvedCount,
-          avgResolutionTime,
-          slaComplianceRate,
-          reworkRate,
-          avgCsat,
-        });
-
+        setKpiStats(bundle.kpiStats);
         setScores({ ...DEFAULT_SCORES });
         setComments('');
         setIsAiGenerated(false);
 
-        const { data: existing } = await supabase
-          .from('staff_evaluations_360')
-          .select('*')
-          .eq('agent_id', agentId)
-          .eq('evaluation_period', period)
-          .eq('evaluator_role', evaluatorRole)
-          .maybeSingle();
-
-        if (existing) {
-          setScores({
-            system_data_expertise: existing.system_data_expertise || 3,
-            troubleshooting_sla: existing.troubleshooting_sla || 3,
-            shift_availability: existing.shift_availability || 3,
-            handover_quality: existing.handover_quality || 3,
-            knowledge_sharing: existing.knowledge_sharing || 3,
-            crisis_communication: existing.crisis_communication || 3,
-            emotional_regulation: existing.emotional_regulation || 3,
-            learning_agility: existing.learning_agility || 3,
-          });
-          setComments(existing.comments || '');
-          setIsAiGenerated(existing.is_ai_generated || false);
+        if (bundle.existing) {
+          setScores(bundle.existing.scores);
+          setComments(bundle.existing.comments);
+          setIsAiGenerated(bundle.existing.isAiGenerated);
         }
       } catch (err) {
         console.error('Error fetching real metrics:', err);

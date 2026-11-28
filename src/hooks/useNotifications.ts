@@ -4,6 +4,13 @@ import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { type StaffLocale, getStaffMessage } from '@/lib/i18n/staff';
 import { isSlaBreached, slaMinutesRemaining } from '@/lib/utils/slaUtils';
+import {
+  STAFF_GLOBAL_CHANNEL,
+  getStaffProjectChannel,
+  type StaffCustomerMessageEventPayload,
+  type StaffNewTicketEventPayload,
+  type StaffTicketUpdatedEventPayload,
+} from '@/modules/notifications/channels';
 
 import type { 
   NotifType, 
@@ -572,6 +579,7 @@ export function useNotifications(
 
   const effectiveProjectIdsRef = useRef<string[] | null>(effectiveProjectIds);
   const notifiedTicketIdsRef = useRef<Set<string>>(new Set());
+  const notifiedMessageIdsRef = useRef<Set<string>>(new Set());
 
   // Sync refs with the latest state values on render
   useEffect(() => { effectiveProjectIdsRef.current = effectiveProjectIds; }, [effectiveProjectIds]);
@@ -631,18 +639,73 @@ export function useNotifications(
 
     let cancelled = false;
     let consolidatedChannel: ReturnType<typeof supabase.channel> | null = null;
-    let broadcastChannel: ReturnType<typeof supabase.channel> | null = null;
+    let scopedBroadcastChannels: Array<ReturnType<typeof supabase.channel>> = [];
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retryAttempt = 0;
 
-    const handleNewTicketEvent = (row: {
-      id?: string;
-      ticket_no?: string;
-      subject?: string;
-      status?: string;
-      project_id?: string | null;
-      organization_name?: string | null;
-    }) => {
+    const handleCustomerMessageEvent = (row: Partial<StaffCustomerMessageEventPayload>) => {
+      if (isFirstLoad.current || !prefNewMessageRef.current) return;
+
+      const scoped = effectiveProjectIdsRef.current;
+      if (Array.isArray(scoped)) {
+        if (scoped.length === 0) return;
+        if (row.project_id && !scoped.includes(row.project_id)) return;
+      }
+
+      const msgId = row.id ? String(row.id) : '';
+      if (msgId) {
+        if (notifiedMessageIdsRef.current.has(msgId)) return;
+        notifiedMessageIdsRef.current.add(msgId);
+        if (notifiedMessageIdsRef.current.size > 100) {
+          const oldest = notifiedMessageIdsRef.current.values().next().value;
+          if (oldest) notifiedMessageIdsRef.current.delete(oldest);
+        }
+      }
+
+      const titleBase = getStaffMessage(locale, 'notificationsHub.alerts.newMessageTitle');
+      const title = row.ticket_no ? `${titleBase} #${row.ticket_no}` : titleBase;
+      const snippet = (row.content || '').slice(0, 80);
+      const body = row.customer_name ? `${row.customer_name}: ${snippet}` : snippet;
+
+      addToastRef.current({
+        id: `t-msg-${msgId || Date.now()}`,
+        type: 'message',
+        title,
+        body,
+        conversationId: row.conversation_id || undefined,
+        ticketId: row.ticket_id || undefined,
+        ticketNo: row.ticket_no || undefined,
+      });
+    };
+
+    const handleHandoffOrTicketUpdateEvent = (payload: Partial<StaffTicketUpdatedEventPayload>) => {
+      setLastDbEvent({
+        table: 'tickets',
+        action: 'UPDATE',
+        payload: { new: payload },
+        occurredAt: Date.now(),
+      });
+      scheduleFetchNewTicketsCountRef.current(450);
+      scheduleFetchLogsRef.current(300);
+
+      if (isFirstLoad.current || !prefTransferRef.current) return;
+      const isRecipient =
+        payload.target_agent_id === agentId || payload.assigned_agent_id === agentId;
+      if (!isRecipient) return;
+
+      const ticketLabel = payload.ticket_no ? `#${payload.ticket_no}` : '';
+      addToastRef.current({
+        id: `t-handoff-${payload.id || Date.now()}-${payload.status || ''}`,
+        type: 'ticket',
+        title: `อัปเดตงาน ${ticketLabel} (${payload.status || 'Updated'})`.trim(),
+        body: payload.note || 'มีอัปเดตการส่งต่องานของคุณ',
+        ticketId: payload.id || undefined,
+        ticketNo: payload.ticket_no || undefined,
+      });
+      playNewTicketSoundRef.current();
+    };
+
+    const handleNewTicketEvent = (row: Partial<StaffNewTicketEventPayload>) => {
       scheduleFetchNewTicketsCountRef.current(400);
       const statusLower = String(row.status || 'new').toLowerCase();
       if (statusLower !== 'new' || isFirstLoad.current) return;
@@ -685,9 +748,11 @@ export function useNotifications(
         void supabase.removeChannel(consolidatedChannel);
         consolidatedChannel = null;
       }
-      if (broadcastChannel) {
-        void supabase.removeChannel(broadcastChannel);
-        broadcastChannel = null;
+      if (scopedBroadcastChannels.length > 0) {
+        for (const ch of scopedBroadcastChannels) {
+          void supabase.removeChannel(ch);
+        }
+        scopedBroadcastChannels = [];
       }
     };
 
@@ -728,8 +793,13 @@ export function useNotifications(
         })
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => {
           const row = p.new as any; if (row.sender_type !== 'customer' || row.message_type === 'system') return;
-          if (isFirstLoad.current || !prefNewMessageRef.current) return;
-          addToastRef.current({ id: `t-msg-${Date.now()}`, type: 'message', title: getStaffMessage(locale, 'notificationsHub.alerts.newMessageTitle'), body: (row.content as string)?.slice(0, 60), conversationId: row.conversation_id });
+          handleCustomerMessageEvent({
+            id: row.id,
+            ticket_id: row.ticket_id,
+            conversation_id: row.conversation_id,
+            content: typeof row.content === 'string' ? row.content : '',
+            message_type: row.message_type || 'text',
+          });
         })
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'tickets' }, (p) => {
           setLastDbEvent({ table: 'tickets', action: 'INSERT', payload: p, occurredAt: Date.now() });
@@ -758,21 +828,41 @@ export function useNotifications(
           }
         });
 
-      // Server-side Broadcast backup channel for instant new-ticket alerts (immune to WALRUS/RLS lag)
-      broadcastChannel = supabase.channel('staff-new-tickets')
-        .on('broadcast', { event: 'new_ticket' }, (msg) => {
-          const payload = (msg?.payload || {}) as {
-            id?: string;
-            ticket_no?: string;
-            subject?: string;
-            status?: string;
-            project_id?: string | null;
-            organization_name?: string | null;
-          };
-          setLastDbEvent({ table: 'tickets', action: 'INSERT', payload: { new: payload }, occurredAt: Date.now() });
-          handleNewTicketEvent(payload);
-        })
-        .subscribe();
+      // Phase 1 Scoped Realtime Broadcast channels (immune to WALRUS/RLS lag & scales across projects)
+      const scoped = effectiveProjectIdsRef.current;
+      const broadcastTopics =
+        Array.isArray(scoped)
+          ? scoped.slice(0, 10).map((pid) => getStaffProjectChannel(pid))
+          : [STAFF_GLOBAL_CHANNEL];
+
+      scopedBroadcastChannels = broadcastTopics.map((topic) =>
+        supabase
+          .channel(topic)
+          .on('broadcast', { event: 'new_ticket' }, (msg) => {
+            const payload = (msg?.payload || {}) as Partial<StaffNewTicketEventPayload>;
+            setLastDbEvent({
+              table: 'tickets',
+              action: 'INSERT',
+              payload: { new: payload },
+              occurredAt: Date.now(),
+            });
+            handleNewTicketEvent(payload);
+          })
+          .on('broadcast', { event: 'customer_message' }, (msg) => {
+            const payload = (msg?.payload || {}) as Partial<StaffCustomerMessageEventPayload>;
+            scheduleFetchInboxCountRef.current(400);
+            handleCustomerMessageEvent(payload);
+          })
+          .on('broadcast', { event: 'ticket_updated' }, (msg) => {
+            const payload = (msg?.payload || {}) as Partial<StaffTicketUpdatedEventPayload>;
+            handleHandoffOrTicketUpdateEvent(payload);
+          })
+          .on('broadcast', { event: 'handoff_updated' }, (msg) => {
+            const payload = (msg?.payload || {}) as Partial<StaffTicketUpdatedEventPayload>;
+            handleHandoffOrTicketUpdateEvent(payload);
+          })
+          .subscribe()
+      );
     };
 
     const initTimer = setTimeout(() => {
@@ -807,7 +897,7 @@ export function useNotifications(
       if (newTicketsCountTimerRef.current) clearTimeout(newTicketsCountTimerRef.current);
       if (inboxCountTimerRef.current) clearTimeout(inboxCountTimerRef.current);
     };
-  }, [agentId, role, locale]);
+  }, [agentId, role, locale, projectScopeKey]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

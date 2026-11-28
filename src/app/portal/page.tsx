@@ -31,6 +31,7 @@ import {
   type PortalProgressTone,
   type PortalTicketProgress,
 } from '@/lib/portal/ticketProgress';
+import { getPortalOrganizationChannel } from '@/modules/notifications/channels';
 import styles from './portal.module.css';
 
 const ProfileRegistrationModal = React.lazy(() => import('@/components/portal/ProfileRegistrationModal'));
@@ -297,14 +298,23 @@ interface PortalTicketCardProps {
   ticket: any;
   isPast?: boolean;
   projectQuery?: string;
+  currentCustomerId?: string | null;
+  showReporter?: boolean;
 }
 
 const PortalTicketCard = React.memo(function PortalTicketCard({
   ticket,
   isPast = false,
   projectQuery = '',
+  currentCustomerId = null,
+  showReporter = false,
 }: PortalTicketCardProps) {
   const href = `/portal/tickets/${ticket.id}${projectQuery}`;
+  const isOwnTicket = !currentCustomerId || ticket.customer_id === currentCustomerId;
+  const reporterName =
+    ticket.reporter?.full_name ||
+    ticket.reporter?.display_name ||
+    (isOwnTicket ? 'คุณแจ้งเอง' : null);
 
   if (isPast) {
     const isCanceled = String(ticket.status || '').toLowerCase() === 'canceled';
@@ -313,6 +323,11 @@ const PortalTicketCard = React.memo(function PortalTicketCard({
         <div className={styles.ticketTop}>
           <div className={styles.ticketMain}>
             <p className={styles.ticketNo}>#{ticket.ticket_no}</p>
+            {showReporter && reporterName && (
+              <p className={styles.reporterTag}>
+                {isOwnTicket ? 'แจ้งโดย: คุณ' : `แจ้งโดย: ${reporterName}`}
+              </p>
+            )}
             <div className={styles.ticketMeta}>
               <span className={clsx(styles.badge, isCanceled ? styles.badgeNeutral : styles.badgeSuccess)}>
                 {isCanceled ? 'ยกเลิก' : 'สำเร็จ'}
@@ -340,6 +355,11 @@ const PortalTicketCard = React.memo(function PortalTicketCard({
         <div className={styles.ticketMain}>
           <p className={styles.ticketNo}>#{ticket.ticket_no}</p>
           <p className={styles.ticketSubject}>{ticket.subject || 'แจ้งปัญหาทั่วไป'}</p>
+          {showReporter && reporterName && (
+            <p className={styles.reporterTag}>
+              {isOwnTicket ? 'แจ้งโดย: คุณ' : `แจ้งโดย: ${reporterName}`}
+            </p>
+          )}
         </div>
         <span className={clsx(styles.badge, getBadgeToneClass(progress.tone))}>
           {progress.badgeLabel}
@@ -398,12 +418,19 @@ export default function PortalPage() {
     projectConfig?.id && projectConfig.id !== 'default-env-fallback' ? projectConfig.id : null;
   const [activeTickets, setActiveTickets] = useState<any[]>([]);
   const [pastTickets, setPastTickets] = useState<any[]>([]);
+  const [ticketScope, setTicketScope] = useState<'mine' | 'organization'>('mine');
+  const [orgActiveCount, setOrgActiveCount] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [customerData, setCustomerData] = useState<any>(sharedCustomerData || null);
   const [fetching, setFetching] = useState(true);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [needsRegistration, setNeedsRegistration] = useState(false);
+
+  const ticketScopeRef = useRef<'mine' | 'organization'>(ticketScope);
+  useEffect(() => {
+    ticketScopeRef.current = ticketScope;
+  }, [ticketScope]);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [historyPage, setHistoryPage] = useState(1);
   const [totalHistory, setTotalHistory] = useState(0);
@@ -522,6 +549,7 @@ export default function PortalPage() {
     try {
       const page = historyPageRef.current;
       const query = debouncedSearchQueryRef.current;
+      const scope = ticketScopeRef.current;
 
       const res = await fetch('/api/portal/bootstrap', {
         method: 'POST',
@@ -534,6 +562,7 @@ export default function PortalPage() {
           page,
           pageSize: ITEMS_PER_PAGE,
           searchQuery: query,
+          scope,
         }),
         signal: controller.signal,
       });
@@ -547,6 +576,7 @@ export default function PortalPage() {
         activeTickets: any[];
         pastTickets: any[];
         totalHistory: number;
+        orgActiveCount?: number;
         pendingSurveyTicket: any | null;
       };
 
@@ -568,9 +598,12 @@ export default function PortalPage() {
       setActiveTickets(bootstrap.activeTickets);
       setPastTickets(bootstrap.pastTickets);
       setTotalHistory(bootstrap.totalHistory);
+      if (typeof bootstrap.orgActiveCount === 'number') {
+        setOrgActiveCount(bootstrap.orgActiveCount);
+      }
       setHasLoadedOnce(true);
 
-      if (page === 1 && !query) {
+      if (page === 1 && !query && scope === 'mine') {
         const cacheKey = `${profile.userId}:${realProjectId || 'default'}`;
         writePortalHomeCache(cacheKey, {
           customer,
@@ -600,15 +633,15 @@ export default function PortalPage() {
     applyPendingSurveyCandidate,
     setSharedCustomerData,
   ]);
-  // NOTE: historyPage/debouncedSearchQuery intentionally excluded — read via refs to keep callback stable
+  // NOTE: historyPage/debouncedSearchQuery/ticketScope intentionally excluded — read via refs to keep callback stable
 
-  // Trigger re-fetch when historyPage or debouncedSearchQuery changes (without recreating fetchTickets)
+  // Trigger re-fetch when historyPage, debouncedSearchQuery, or ticketScope changes
   useEffect(() => {
     if (profile?.userId && customerIdRef.current) {
-      void fetchTickets(true);
+      void fetchTickets(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyPage, debouncedSearchQuery]);
+  }, [historyPage, debouncedSearchQuery, ticketScope]);
 
   // Initial load with instant SWR cache hydration + focus/popstate refresh (debounced)
   useEffect(() => {
@@ -693,11 +726,14 @@ export default function PortalPage() {
   }, [markSurveySubmitted]);
 
   // FIX #3: Lazy-load Supabase Realtime client so it doesn't bloat initial portal bundle
+  // Phase 2 (Decision 1B): Subscribe to BOTH personal channel AND hospital-level Broadcast channel
   useEffect(() => {
     if (!customerData?.id) return;
     const customerId = customerData.id;
+    const organizationId = customerData.organization_id || null;
     let active = true;
-    let channel: any = null;
+    let customerChannel: any = null;
+    let orgChannel: any = null;
     let supabaseClient: any = null;
 
     void import('@/lib/supabase').then(({ supabase }) => {
@@ -711,28 +747,32 @@ export default function PortalPage() {
           void fetchTickets(true);
         }, 250);
       };
-      channel = supabase
+      customerChannel = supabase
         .channel(`portal-customer-live-${customerId}`)
         .on('broadcast', { event: 'ticket_status' }, triggerRefresh)
-        .on('postgres_changes', {
-          event: '*',
-          schema: 'public',
-          table: 'tickets',
-          filter: `customer_id=eq.${customerId}`
-        }, triggerRefresh)
         .subscribe((status: string) => {
           console.log(`[Portal Realtime] Subscription status for customer ${customerId}:`, status);
         });
+
+      if (organizationId) {
+        orgChannel = supabase
+          .channel(getPortalOrganizationChannel(organizationId))
+          .on('broadcast', { event: 'ticket_status' }, triggerRefresh)
+          .subscribe();
+      }
     });
 
     return () => {
       active = false;
-      if (supabaseClient && channel) {
-        supabaseClient.removeChannel(channel);
+      if (supabaseClient && customerChannel) {
+        supabaseClient.removeChannel(customerChannel);
+      }
+      if (supabaseClient && orgChannel) {
+        supabaseClient.removeChannel(orgChannel);
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customerData?.id]);
+  }, [customerData?.id, customerData?.organization_id]);
   // NOTE: fetchTickets/refreshPendingSurvey intentionally excluded to prevent re-subscribing
 
   // Fallback polling: 60s to avoid massive DB load
@@ -926,10 +966,46 @@ export default function PortalPage() {
           </Link>
         </section>
 
+        {customerData?.organization_id && (
+          <div className={styles.scopeTabs} role="tablist" aria-label="ขอบเขตการแสดงใบงาน">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={ticketScope === 'mine'}
+              className={clsx(styles.scopeTab, ticketScope === 'mine' && styles.scopeTabActive)}
+              onClick={() => {
+                if (ticketScope !== 'mine') {
+                  setTicketScope('mine');
+                  setHistoryPage(1);
+                }
+              }}
+            >
+              เคสของฉัน
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={ticketScope === 'organization'}
+              className={clsx(styles.scopeTab, ticketScope === 'organization' && styles.scopeTabActive)}
+              onClick={() => {
+                if (ticketScope !== 'organization') {
+                  setTicketScope('organization');
+                  setHistoryPage(1);
+                }
+              }}
+            >
+              <span>ทั้ง{projectConfig?.organization_label || 'โรงพยาบาล'}</span>
+              {orgActiveCount > 0 && <span className={styles.scopeBadge}>{orgActiveCount}</span>}
+            </button>
+          </div>
+        )}
+
         <section className={styles.section} aria-labelledby="portal-active-heading">
           <div className={styles.sectionHead}>
             <h3 id="portal-active-heading" className={styles.sectionTitle}>
-              ใบงานที่กำลังดำเนินการ
+              {ticketScope === 'organization'
+                ? `ใบงานที่กำลังดำเนินการ (${customerOrgName || projectConfig?.organization_label || 'โรงพยาบาล'})`
+                : 'ใบงานที่กำลังดำเนินการ'}
             </h3>
             {activeTickets.length > 0 && <span className={styles.countPill}>{activeTickets.length}</span>}
           </div>
@@ -945,12 +1021,21 @@ export default function PortalPage() {
               ))}
             </div>
           ) : activeTickets.length === 0 ? (
-            <p className={styles.empty}>ขณะนี้คุณไม่มีใบงานที่ค้างอยู่</p>
+            <p className={styles.empty}>
+              {ticketScope === 'organization'
+                ? 'ขณะนี้ยังไม่มีใบงานค้างของโรงพยาบาล'
+                : 'ขณะนี้คุณไม่มีใบงานที่ค้างอยู่'}
+            </p>
           ) : (
             <ul className={styles.list}>
               {activeTickets.map((ticket) => (
                 <li key={ticket.id}>
-                  <PortalTicketCard ticket={ticket} projectQuery={projectQuery} />
+                  <PortalTicketCard
+                    ticket={ticket}
+                    projectQuery={projectQuery}
+                    currentCustomerId={customerData?.id || null}
+                    showReporter={ticketScope === 'organization'}
+                  />
                 </li>
               ))}
             </ul>
@@ -961,7 +1046,7 @@ export default function PortalPage() {
         <section className={styles.section} aria-labelledby="portal-history-heading">
           <div className={styles.sectionHead}>
             <h3 id="portal-history-heading" className={styles.sectionTitle}>
-              ประวัติการแจ้งงาน
+              {ticketScope === 'organization' ? 'ประวัติการแจ้งงานทั้งโรงพยาบาล' : 'ประวัติการแจ้งงาน'}
             </h3>
           </div>
 
@@ -1001,7 +1086,13 @@ export default function PortalPage() {
               <ul className={styles.list}>
                 {pastTickets.map((ticket) => (
                   <li key={ticket.id}>
-                    <PortalTicketCard ticket={ticket} isPast projectQuery={projectQuery} />
+                    <PortalTicketCard
+                      ticket={ticket}
+                      isPast
+                      projectQuery={projectQuery}
+                      currentCustomerId={customerData?.id || null}
+                      showReporter={ticketScope === 'organization'}
+                    />
                   </li>
                 ))}
               </ul>

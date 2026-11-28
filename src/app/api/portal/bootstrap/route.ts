@@ -12,6 +12,7 @@ export async function POST(req: Request) {
       pageSize?: number;
       searchQuery?: string;
       mode?: 'full' | 'customer_only';
+      scope?: 'mine' | 'organization';
       skipSurveyCheck?: boolean;
     };
 
@@ -27,6 +28,7 @@ export async function POST(req: Request) {
         activeTickets: [],
         pastTickets: [],
         totalHistory: 0,
+        orgActiveCount: 0,
         pendingSurveyTicket: null,
         error: message,
       },

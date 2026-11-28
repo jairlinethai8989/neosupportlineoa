@@ -23,7 +23,10 @@ import { Badge, Button, EmptyState, Input, Modal, Select, Skeleton, Textarea } f
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { translateTicketPriority } from '@/lib/i18n/staff';
 import { ticketService } from '@/lib/services/ticketService';
-import { supabase } from '@/lib/supabase';
+import {
+  getActiveTicketHandoffAction,
+  listStaffTransferTargetsAction,
+} from '@/modules/conversations/actions';
 import {
   getTicketAgeDays,
   getWorkgroupMeta,
@@ -132,17 +135,13 @@ export const TicketSidebar: React.FC<TicketSidebarProps> = React.memo(function T
 
     let cancelled = false;
     const fetchInspectorMeta = async () => {
-      const { data: handoffData } = await supabase
-        .from('ticket_handoffs')
-        .select('secure_pin, token, expires_at')
-        .eq('ticket_id', currentTicket.id)
-        .in('status', ['Active', 'Claimed'])
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (cancelled) return;
-      setActiveHandoff(handoffData || null);
+      try {
+        const handoffData = await getActiveTicketHandoffAction(currentTicket.id);
+        if (cancelled) return;
+        setActiveHandoff(handoffData || null);
+      } catch {
+        if (!cancelled) setActiveHandoff(null);
+      }
     };
 
     void fetchInspectorMeta();
@@ -494,17 +493,11 @@ export const TicketSidebar: React.FC<TicketSidebarProps> = React.memo(function T
             onClick={async () => {
               setShowTransferModal(true);
               if (staffOptions.length === 0) {
-                const { data } = await supabase
-                  .from('profiles')
-                  .select('id, full_name')
-                  .order('full_name', { ascending: true });
-                if (data) {
-                  setStaffOptions(
-                    data.map((row) => ({
-                      id: String(row.id),
-                      full_name: String(row.full_name || row.id),
-                    }))
-                  );
+                try {
+                  const targets = await listStaffTransferTargetsAction();
+                  setStaffOptions(targets);
+                } catch {
+                  // Ignore transient load error
                 }
               }
             }}

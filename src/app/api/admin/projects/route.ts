@@ -1,9 +1,7 @@
 import { NextResponse } from 'next/server';
-import { revalidateTag } from 'next/cache';
 import { createSupabaseServerClient } from '@/lib/supabase-server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { invalidateProjectResolverCache } from '@/lib/projects/projectResolver';
-import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
+import { invalidateAllProjectCaches } from '@/modules/projects/service';
 import { sendLineGroupNotification } from '@/lib/utils/lineNotifications';
 
 async function requireAdmin() {
@@ -164,9 +162,7 @@ export async function POST(req: Request) {
         { onConflict: 'project_id,profile_id' }
       );
 
-    invalidateProjectResolverCache();
-    invalidateAllLiveCaches();
-    revalidateTag('master-data', 'max');
+    invalidateAllProjectCaches(created.id);
     return NextResponse.json({ success: true, project: created });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to create project';
@@ -234,9 +230,7 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 
-    invalidateProjectResolverCache();
-    invalidateAllLiveCaches();
-    revalidateTag('master-data', 'max');
+    invalidateAllProjectCaches(id);
     return NextResponse.json({ success: true, project: updated });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to update project';

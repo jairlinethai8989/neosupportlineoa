@@ -1,7 +1,6 @@
 'use server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
-  notifyStaffGroupIfConfigured,
   shouldNotifyStaffGroupOnMessage,
 } from '@/lib/utils/lineNotifications';
 import { verifyLiffIdentity } from '@/lib/auth/verifyLiffToken';
@@ -21,7 +20,11 @@ import {
   normalizeImpactLevel,
   normalizeWorkgroupCategory,
 } from '@/lib/tickets/triage';
-import { broadcastStaffNewTicketServer } from '@/lib/portal/realtimeBroadcast';
+import {
+  dispatchCustomerMessageNotification,
+  dispatchNewTicketNotification,
+} from '@/modules/notifications/service';
+import { canCustomerViewPortalTicket } from '@/modules/shared/businessRules';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const APP_BASE_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app').replace(/\/$/, '');
@@ -213,30 +216,31 @@ export async function createPortalTicketAction(input: {
   invalidateAllLiveCaches();
   invalidateAllPreviewCaches();
 
-  void broadcastStaffNewTicketServer({
-    id: createdTicket.id,
-    ticket_no: ticketNo,
-    subject,
-    status: 'New',
-    project_id: effectiveProjectId,
-    organization_name: orgName,
-    customer_name: customer.display_name || null,
-    created_at: now.toISOString(),
-  });
-
   const preview = description.length > 140 ? `${description.slice(0, 140)}...` : description;
   const projectLabel = project?.name ? `[${project.name}] ` : '';
   const impactTag = impactLevel === 'major' ? '🔴 [ด่วน / เรื่องหลัก] ' : '';
-  void notifyStaffGroupIfConfigured(
-    `🆕 ${impactTag}${projectLabel}ใบงานใหม่ #${ticketNo}\n` +
-    `หน่วยงาน: ${orgName}\n` +
-    `ผู้แจ้ง: ${customer.display_name || 'ลูกค้า'}\n` +
-    `หัวข้อ: ${subject}\n` +
-    (impactDescription ? `ผลกระทบ: ${impactDescription}\n` : '') +
-    `รายละเอียด: ${preview}\n` +
-    `เปิดดู: ${APP_BASE_URL}/tickets/${createdTicket.id}`,
-    effectiveProjectId
-  );
+
+  await dispatchNewTicketNotification({
+    ticket: {
+      id: createdTicket.id,
+      ticket_no: ticketNo,
+      subject,
+      status: 'New',
+      project_id: effectiveProjectId,
+      organization_id: customer.organization_id || null,
+      organization_name: orgName,
+      customer_name: customer.display_name || null,
+      created_at: now.toISOString(),
+    },
+    lineStaffGroupMessage:
+      `🆕 ${impactTag}${projectLabel}ใบงานใหม่ #${ticketNo}\n` +
+      `หน่วยงาน: ${orgName}\n` +
+      `ผู้แจ้ง: ${customer.display_name || 'ลูกค้า'}\n` +
+      `หัวข้อ: ${subject}\n` +
+      (impactDescription ? `ผลกระทบ: ${impactDescription}\n` : '') +
+      `รายละเอียด: ${preview}\n` +
+      `เปิดดู: ${APP_BASE_URL}/tickets/${createdTicket.id}`,
+  });
 
   return { ticket: createdTicket };
 }
@@ -260,7 +264,7 @@ export async function sendPortalMessageAction(
   // 1. Resolve ticket first so we can verify LIFF token against the ticket's project channel
   const { data: ticket, error: ticketError } = await supabaseAdmin
     .from('tickets')
-    .select('id, customer_id, ticket_no, project_id')
+    .select('id, customer_id, organization_id, ticket_no, project_id, status, assigned_agent_id')
     .eq('id', ticketId)
     .single();
 
@@ -282,10 +286,10 @@ export async function sendPortalMessageAction(
     sessionLineUserId: cookieSession?.lineUserId || null,
   });
 
-  // 2. Verify Ownership — find customer by verified line_user_id within this project
+  // 2. Verify Access (Decision 1B: reporter OR colleague from same hospital within same project)
   let customerQuery = supabaseAdmin
     .from('customers')
-    .select('id, display_name')
+    .select('id, display_name, organization_id')
     .eq('line_user_id', identity.lineUserId);
 
   if (projectId) {
@@ -298,8 +302,15 @@ export async function sendPortalMessageAction(
     throw new Error('Unauthorized: Customer not found');
   }
 
-  if (ticket.customer_id !== customer.id) {
-    throw new Error('Unauthorized: You do not own this ticket');
+  const canReply = canCustomerViewPortalTicket({
+    viewerCustomerId: customer.id,
+    viewerOrganizationId: (customer as { organization_id?: string | null }).organization_id,
+    ticketCustomerId: ticket.customer_id,
+    ticketOrganizationId: (ticket as { organization_id?: string | null }).organization_id,
+  });
+
+  if (!canReply) {
+    throw new Error('Unauthorized: You do not have access to this hospital ticket');
   }
 
   // 3. Resolve Conversation ID (with fallback to customer's latest conversation)
@@ -354,24 +365,43 @@ export async function sendPortalMessageAction(
       .eq('id', conversation.id);
   }
 
-  // 6. Push notification to internal LINE staff group only if project enabled routine message alerts
+  // 6. Notify staff via Scoped Realtime Broadcast + optional LINE staff group alert.
+  // Per Decision 2A: if ticket is Pending or Escalated, ticket status stays preserved
+  // while the message enters the timeline and immediately alerts the responsible staff.
   const shouldNotify = await shouldNotifyStaffGroupOnMessage(projectId);
-  if (shouldNotify) {
-    const preview =
-      messageType === 'text'
-        ? content.length > 120
-          ? `${content.slice(0, 120)}...`
-          : content
-        : `[ส่งไฟล์แนบ: ${messageType}]`;
-    const projectLabel = project?.name ? `[${project.name}] ` : '';
-    void notifyStaffGroupIfConfigured(
-      `💬 ${projectLabel}ข้อความใหม่จากลูกค้า (#${ticket.ticket_no})\n` +
-      `จาก: ${customer.display_name || 'ลูกค้า'}\n` +
-      `ข้อความ: ${preview}\n` +
-      `ตอบกลับ: ${APP_BASE_URL}/inbox?tid=${ticket.id}`,
-      projectId
-    );
-  }
+  const preview =
+    messageType === 'text'
+      ? content.length > 120
+        ? `${content.slice(0, 120)}...`
+        : content
+      : `[ส่งไฟล์แนบ: ${messageType}]`;
+  const projectLabel = project?.name ? `[${project.name}] ` : '';
+  const ticketMeta = ticket as {
+    status?: string | null;
+    assigned_agent_id?: string | null;
+  };
+
+  await dispatchCustomerMessageNotification({
+    message: {
+      id: message.id,
+      ticket_id: ticket.id,
+      ticket_no: ticket.ticket_no,
+      ticket_status: ticketMeta.status ?? null,
+      conversation_id: conversation?.id || null,
+      project_id: projectId,
+      assigned_agent_id: ticketMeta.assigned_agent_id ?? null,
+      customer_name: customer.display_name || null,
+      content: preview,
+      message_type: messageType,
+      created_at: message.created_at || new Date().toISOString(),
+    },
+    lineStaffGroupMessage: shouldNotify
+      ? `💬 ${projectLabel}ข้อความใหม่จากลูกค้า (#${ticket.ticket_no})\n` +
+        `จาก: ${customer.display_name || 'ลูกค้า'}\n` +
+        `ข้อความ: ${preview}\n` +
+        `ตอบกลับ: ${APP_BASE_URL}/inbox?tid=${ticket.id}`
+      : null,
+  });
 
   return message;
 }
@@ -543,12 +573,13 @@ export async function getPortalTicketDetailAction(input: {
 
     const projectId = (ticketData as { project_id?: string | null }).project_id || null;
     const customerId = (ticketData as { customer_id?: string | null }).customer_id || null;
+    const ticketOrgId = (ticketData as { organization_id?: string | null }).organization_id || null;
 
     // Run project resolution, conversation lookup, logs, and survey in parallel
-    // while strictly verifying ownership before returning any ticket data.
+    // while strictly verifying access (Decision 1B: reporter OR same-hospital colleague in same project).
     const needsAuthCheck = Boolean((input.lineUserId || input.idToken) && customerId);
 
-    const verifyOwnership = async (): Promise<boolean> => {
+    const verifyAccess = async (): Promise<boolean> => {
       if (!needsAuthCheck) return true;
 
       const [project, cookieSession] = await Promise.all([
@@ -568,7 +599,7 @@ export async function getPortalTicketDetailAction(input: {
 
       let ownerQuery = supabaseAdmin
         .from('customers')
-        .select('id')
+        .select('id, organization_id')
         .eq('line_user_id', identity.lineUserId);
 
       if (projectId) {
@@ -576,7 +607,14 @@ export async function getPortalTicketDetailAction(input: {
       }
 
       const { data: ownerCustomer } = await ownerQuery.limit(1).maybeSingle();
-      return Boolean(ownerCustomer && ownerCustomer.id === customerId);
+      if (!ownerCustomer) return false;
+
+      return canCustomerViewPortalTicket({
+        viewerCustomerId: ownerCustomer.id,
+        viewerOrganizationId: (ownerCustomer as { organization_id?: string | null }).organization_id,
+        ticketCustomerId: customerId,
+        ticketOrganizationId: ticketOrgId,
+      });
     };
 
     const resolveConversationId = async (): Promise<string | null> => {
@@ -604,7 +642,7 @@ export async function getPortalTicketDetailAction(input: {
     };
 
     const [isOwner, cid, logsRes, surveyRes] = await Promise.all([
-      verifyOwnership(),
+      verifyAccess(),
       resolveConversationId(),
       supabaseAdmin
         .from('ticket_logs')
@@ -911,12 +949,14 @@ export async function getPortalBootstrapAction(input: {
   pageSize?: number;
   searchQuery?: string;
   mode?: 'full' | 'customer_only';
+  scope?: 'mine' | 'organization';
   skipSurveyCheck?: boolean;
 }): Promise<{
   customer: Record<string, unknown> | null;
   activeTickets: Record<string, unknown>[];
   pastTickets: Record<string, unknown>[];
   totalHistory: number;
+  orgActiveCount: number;
   pendingSurveyTicket: Record<string, unknown> | null;
   error?: string;
 }> {
@@ -955,6 +995,7 @@ export async function getPortalBootstrapAction(input: {
         activeTickets: [],
         pastTickets: [],
         totalHistory: 0,
+        orgActiveCount: 0,
         pendingSurveyTicket: null,
         error: custError.message,
       };
@@ -985,6 +1026,7 @@ export async function getPortalBootstrapAction(input: {
         activeTickets: [],
         pastTickets: [],
         totalHistory: 0,
+        orgActiveCount: 0,
         pendingSurveyTicket: null,
       };
     }
@@ -994,29 +1036,57 @@ export async function getPortalBootstrapAction(input: {
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
     const cleanQuery = (input.searchQuery || '').trim();
+    const scope = input.scope === 'organization' ? 'organization' : 'mine';
     const shouldCheckSurvey = !input.skipSurveyCheck && page === 1 && !cleanQuery;
+
+    // Decision 1B: Hospital-shared LIFF visibility supports toggling between
+    // personal tickets (`mine`) and all hospital tickets (`organization`) within the same project.
+    let activeQuery = supabaseAdmin
+      .from('tickets')
+      .select(
+        'id, ticket_no, subject, status, customer_id, assigned_agent_id, assigned_agent:profiles!assigned_agent_id(full_name), reporter:customers!customer_id(id, display_name, full_name), created_at, resolved_at'
+      )
+      .not('status', 'in', '("Resolved","Closed","Canceled","resolved","closed","canceled")');
 
     let pastQuery = supabaseAdmin
       .from('tickets')
-      .select('id, ticket_no, subject, status, created_at, resolved_at', { count: 'exact' })
-      .eq('customer_id', customer.id)
+      .select(
+        'id, ticket_no, subject, status, customer_id, reporter:customers!customer_id(id, display_name, full_name), created_at, resolved_at',
+        { count: 'exact' }
+      )
       .in('status', ['Resolved', 'Closed', 'Canceled', 'resolved', 'closed', 'canceled']);
+
+    if (scope === 'organization') {
+      activeQuery = activeQuery.eq('organization_id', customer.organization_id);
+      pastQuery = pastQuery.eq('organization_id', customer.organization_id);
+      if (realProjectId) {
+        activeQuery = activeQuery.eq('project_id', realProjectId);
+        pastQuery = pastQuery.eq('project_id', realProjectId);
+      }
+    } else {
+      activeQuery = activeQuery.eq('customer_id', customer.id);
+      pastQuery = pastQuery.eq('customer_id', customer.id);
+    }
 
     if (cleanQuery) {
       pastQuery = pastQuery.or(`ticket_no.ilike.%${cleanQuery}%,subject.ilike.%${cleanQuery}%`);
     }
 
-    const [activeRes, pastRes, recentResolvedRes] = await Promise.all([
-      supabaseAdmin
-        .from('tickets')
-        .select(
-          'id, ticket_no, subject, status, assigned_agent_id, assigned_agent:profiles!assigned_agent_id(full_name), created_at, resolved_at'
-        )
-        .eq('customer_id', customer.id)
-        .not('status', 'in', '("Resolved","Closed","Canceled","resolved","closed","canceled")')
-        .order('created_at', { ascending: false }),
+    let orgActiveCountQuery = supabaseAdmin
+      .from('tickets')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', customer.organization_id)
+      .not('status', 'in', '("Resolved","Closed","Canceled","resolved","closed","canceled")');
+
+    if (realProjectId) {
+      orgActiveCountQuery = orgActiveCountQuery.eq('project_id', realProjectId);
+    }
+
+    const [activeRes, pastRes, orgCountRes, recentResolvedRes] = await Promise.all([
+      activeQuery.order('created_at', { ascending: false }).limit(scope === 'organization' ? 40 : 25),
       pastQuery.order('created_at', { ascending: false }).range(from, to),
-      // Only consider tickets currently in 'Resolved' status on initial home view
+      orgActiveCountQuery,
+      // Only prompt CSAT survey for tickets reported by the current user
       shouldCheckSurvey
         ? supabaseAdmin
             .from('tickets')
@@ -1058,11 +1128,18 @@ export async function getPortalBootstrapAction(input: {
       }
     }
 
+    const activeRows = (activeRes.data || []) as Record<string, unknown>[];
     return {
       customer: customer as Record<string, unknown>,
-      activeTickets: (activeRes.data || []) as Record<string, unknown>[],
+      activeTickets: activeRows,
       pastTickets: (pastRes.data || []) as Record<string, unknown>[],
       totalHistory: pastRes.count || 0,
+      orgActiveCount:
+        typeof orgCountRes.count === 'number'
+          ? orgCountRes.count
+          : scope === 'organization'
+            ? activeRows.length
+            : 0,
       pendingSurveyTicket,
     };
   } catch (err: unknown) {
@@ -1072,6 +1149,7 @@ export async function getPortalBootstrapAction(input: {
       activeTickets: [],
       pastTickets: [],
       totalHistory: 0,
+      orgActiveCount: 0,
       pendingSurveyTicket: null,
       error: message,
     };

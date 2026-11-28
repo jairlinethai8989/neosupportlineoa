@@ -17,7 +17,7 @@ import {
   Download,
   FileDown,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { getStaffEvaluationAction } from '@/modules/reporting/actions';
 import { DateTime } from 'luxon';
 import {
   ResponsiveContainer,
@@ -36,7 +36,7 @@ import {
   CartesianGrid,
   Tooltip,
 } from 'recharts';
-import type { AgentAnalyticsData } from '@/lib/tickets/analyticsQueries';
+import type { AgentAnalyticsData } from '@/modules/reporting/metrics';
 import type { ToastNotif } from '@/types/notifications';
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Select } from '@/components/ui';
 import styles from '@/components/analytics/analytics.module.css';
@@ -120,17 +120,13 @@ export function StaffAnalyticsDashboard({
   const fetchExistingEvaluation = useCallback(async (agentId: string, start: string, end: string) => {
     if (!agentId) return;
     try {
-      const { data: existing, error } = await supabase
-        .from('staff_evaluations')
-        .select('evaluation_data')
-        .eq('agent_id', agentId)
-        .eq('start_date', start)
-        .eq('end_date', end)
-        .maybeSingle();
-
-      if (error) throw error;
-      if (existing?.evaluation_data) {
-        setEvaluation(existing.evaluation_data);
+      const existingData = await getStaffEvaluationAction({
+        agentId,
+        startDate: start,
+        endDate: end,
+      });
+      if (existingData) {
+        setEvaluation(existingData as AIEvaluation);
       } else {
         setEvaluation(null);
       }

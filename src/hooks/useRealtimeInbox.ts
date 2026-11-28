@@ -4,10 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAppContext } from '@/contexts/AppContext';
 import {
-  getInboxConversationById,
-  listInboxConversations,
-  listInboxConversationsV2,
-} from '@/lib/inbox/queries';
+  getInboxConversationByIdAction,
+  listInboxConversationsAction,
+} from '@/modules/conversations/actions';
 import type { InboxConversation } from '@/types/inbox';
 
 export function sortConversations(items: InboxConversation[]) {
@@ -220,12 +219,13 @@ export function useRealtimeInbox(options: {
     }
 
     try {
-      const cursor = cursorByPageRef.current.get(page) || undefined;
-      const { data, hasNext, nextCursor } = await listInboxConversationsV2({
-        status: 'active',
+      const cursor = cursorByPageRef.current.get(page) || null;
+      const { data, hasNext, nextCursor } = await listInboxConversationsAction({
+        page,
         pageSize,
-        cursorLastMessageAt: cursor?.lastMessageAt || null,
-        cursorId: cursor?.id || null,
+        filter: 'active',
+        search: '',
+        cursor,
         projectIds: effectiveProjectIds,
       });
 
@@ -244,15 +244,6 @@ export function useRealtimeInbox(options: {
         return;
       }
       console.error('Fetch Inbox Error:', error);
-      try {
-        const fallback = await listInboxConversations(pageSize, effectiveProjectIds);
-        if (controller.signal.aborted) return;
-        const activeFallback = fallback.filter(isConversationActiveLike);
-        setConversations(sortConversations(activeFallback));
-        setHasNextPage(false);
-      } catch (fallbackError) {
-        console.error('Fetch Inbox Fallback Error:', fallbackError);
-      }
     } finally {
       if (!controller.signal.aborted) {
         setLoading(false);
@@ -339,7 +330,7 @@ export function useRealtimeInbox(options: {
           }
 
           try {
-            const latestConversation = await getInboxConversationById(rowId);
+            const latestConversation = await getInboxConversationByIdAction(rowId);
             if (!latestConversation) {
               scheduleRefresh(300);
               return;

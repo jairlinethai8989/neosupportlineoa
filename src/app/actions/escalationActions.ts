@@ -2,7 +2,7 @@
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { maskSensitivePatientData } from '@/lib/security/pdpaMasker';
-import { notifyStaffGroupIfConfigured } from '@/lib/utils/lineNotifications';
+import { dispatchStaffTicketUpdatedNotification } from '@/modules/notifications/service';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import crypto from 'crypto';
@@ -417,14 +417,26 @@ export async function updateEscalatedTicketStatus(
         : notes.trim()
       : '-';
     const statusEmoji = nextStatus === 'Fix Completed' ? '✅' : nextStatus === 'Pending' ? '⏸️' : '🔧';
-    void notifyStaffGroupIfConfigured(
-      `${statusEmoji} อัปเดตจากทีมภายนอก (#${ticketRow.ticket_no || ticketRow.id})\n` +
-      `สถานะใหม่: ${nextStatus}\n` +
-      `ผู้รายงาน: ${reporter}\n` +
-      `รายละเอียด: ${notesPreview}\n` +
-      `ตรวจสอบ/ปิดงาน: ${APP_BASE_URL}/tickets/${ticketRow.id}`,
-      (ticket as { project_id?: string | null }).project_id || null
-    );
+    const ticketProjectId = (ticket as { project_id?: string | null }).project_id || null;
+    await dispatchStaffTicketUpdatedNotification({
+      event: 'handoff_updated',
+      update: {
+        id: ticketRow.id,
+        ticket_no: ticketRow.ticket_no || null,
+        status: nextStatus,
+        project_id: ticketProjectId,
+        assigned_agent_id: ticketRow.assigned_agent_id || null,
+        target_agent_id: ticketRow.assigned_agent_id || null,
+        note: `${reporter}: ${notesPreview}`,
+        updated_at: new Date().toISOString(),
+      },
+      lineStaffGroupMessage:
+        `${statusEmoji} อัปเดตจากทีมภายนอก (#${ticketRow.ticket_no || ticketRow.id})\n` +
+        `สถานะใหม่: ${nextStatus}\n` +
+        `ผู้รายงาน: ${reporter}\n` +
+        `รายละเอียด: ${notesPreview}\n` +
+        `ตรวจสอบ/ปิดงาน: ${APP_BASE_URL}/tickets/${ticketRow.id}`,
+    });
 
     if (ticketRow.assigned_agent_id) {
       try {

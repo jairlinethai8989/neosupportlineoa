@@ -5,9 +5,12 @@ import { createServerClient } from '@supabase/ssr';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import {
-  broadcastPortalNewMessageServer,
-  broadcastPortalTicketStatusServer,
-} from '@/lib/portal/realtimeBroadcast';
+  dispatchPortalNewMessage,
+  dispatchPortalTicketStatus,
+  dispatchStaffTicketUpdatedNotification,
+} from '@/modules/notifications/service';
+import { transitionTicketStatus } from '@/modules/tickets/service';
+import { normalizeTicketStatus } from '@/modules/shared/businessRules';
 import crypto from 'crypto';
 
 type TicketUpdatePayload = Record<string, string | null>;
@@ -56,9 +59,11 @@ export async function claimTicketServerAction(ticketId: string) {
 
   const result = data as { ticket: Record<string, unknown>; conversationId: string | null };
 
-  void broadcastPortalTicketStatusServer({
+  await dispatchPortalTicketStatus({
     ticketId,
     customerId: (result.ticket?.customer_id as string | null) || null,
+    organizationId: (result.ticket?.organization_id as string | null) || null,
+    projectId: (result.ticket?.project_id as string | null) || null,
     status: String(result.ticket?.status || 'In Progress'),
     assigned_agent_id: agentId,
   });
@@ -112,74 +117,18 @@ export async function updateTicketStatusAction(
   escalationToken?: string,
   expiresInHours?: number
 ) {
-  const user = await getSessionUser();
-  await verifyAgentRole(user.id);
-  const agentId = user.id;
-
-  const { data: currentTicket } = await supabaseAdmin
-    .from('tickets')
-    .select('status')
-    .eq('id', ticketId)
-    .single();
-
-  const updateData: TicketUpdatePayload = { 
-    status: newStatus,
-    updated_at: new Date().toISOString()
-  };
-
-  let handoffInfo: { token: string; pin: string } | null = null;
-  if (['Escalated', 'Pending'].includes(newStatus)) {
-    handoffInfo = await createHandoffRecord(ticketId, newStatus as 'Escalated' | 'Pending', agentId, escalationToken, expiresInHours);
-    updateData.escalation_token = handoffInfo.token;
-  } else if (escalationToken) {
-    updateData.escalation_token = escalationToken;
+  const normalizedTarget = normalizeTicketStatus(newStatus);
+  if (!normalizedTarget) {
+    throw new Error(`Invalid ticket status: "${newStatus}"`);
   }
 
-  const { data: ticket, error: updateError } = await supabaseAdmin
-    .from('tickets')
-    .update(updateData)
-    .eq('id', ticketId)
-    .select()
-    .single();
-
-  if (updateError) throw new Error(updateError.message);
-
-  // v3.0: Automatically close active conversations if ticket is Resolved, Escalated or Pending
-  if (['Resolved', 'Escalated', 'Pending'].includes(newStatus)) {
-    await supabaseAdmin
-      .from('conversations')
-      .update({ 
-        status: 'closed',
-        current_ticket_id: null 
-      })
-      .eq('current_ticket_id', ticketId)
-      .eq('status', 'active');
-  }
-
-  await supabaseAdmin.from('ticket_logs').insert([{
-    ticket_id: ticketId,
-    action_type: 'status_change',
-    from_status: currentTicket?.status,
-    to_status: newStatus,
-    performer_id: agentId,
-    note: note || `Status changed to ${newStatus}`
-  }]);
-
-  void broadcastPortalTicketStatusServer({
+  return transitionTicketStatus({
     ticketId,
-    customerId: (ticket as { customer_id?: string | null })?.customer_id || null,
-    status: newStatus,
-    assigned_agent_id: (ticket as { assigned_agent_id?: string | null })?.assigned_agent_id || null,
+    targetStatus: normalizedTarget,
+    note: note ?? null,
+    escalationToken: escalationToken ?? null,
+    expiresInHours: expiresInHours ?? 72,
   });
-
-  invalidateAllLiveCaches();
-  invalidateAllPreviewCaches();
-
-  return {
-    ...ticket,
-    escalation_token: handoffInfo?.token || ticket.escalation_token,
-    escalation_pin: handoffInfo?.pin
-  };
 }
 
 export async function transferTicketAction(ticketId: string, toAgentId?: string, toTeamId?: string, reason?: string) {
@@ -225,12 +174,37 @@ export async function transferTicketAction(ticketId: string, toAgentId?: string,
      .eq('current_ticket_id', ticketId)
      .eq('status', 'active');
 
-   void broadcastPortalTicketStatusServer({
-     ticketId,
-     customerId: (ticket as { customer_id?: string | null })?.customer_id || null,
-     status: 'Escalated',
-     assigned_agent_id: (ticket as { assigned_agent_id?: string | null })?.assigned_agent_id || null,
-   });
+   const ticketMeta = ticket as {
+     customer_id?: string | null;
+     organization_id?: string | null;
+     project_id?: string | null;
+     assigned_agent_id?: string | null;
+     ticket_no?: string | null;
+   };
+
+   await Promise.all([
+     dispatchPortalTicketStatus({
+       ticketId,
+       customerId: ticketMeta?.customer_id || null,
+       organizationId: ticketMeta?.organization_id || null,
+       projectId: ticketMeta?.project_id || null,
+       status: 'Escalated',
+       assigned_agent_id: ticketMeta?.assigned_agent_id || null,
+     }),
+     dispatchStaffTicketUpdatedNotification({
+       event: 'handoff_updated',
+       update: {
+         id: ticketId,
+         ticket_no: ticketMeta?.ticket_no || null,
+         status: 'Escalated',
+         project_id: ticketMeta?.project_id || null,
+         assigned_agent_id: toAgentId || ticketMeta?.assigned_agent_id || null,
+         target_agent_id: toAgentId || null,
+         note: reason || 'มีการโอนงานใหม่ให้คุณ',
+         updated_at: new Date().toISOString(),
+       },
+     }),
+   ]);
 
    invalidateAllLiveCaches();
    invalidateAllPreviewCaches();
@@ -378,15 +352,24 @@ export async function resolveTicketAction(
           .select('id, conversation_id, ticket_id, sender_type, content, media_path, media_mime_type, message_type, is_internal, created_at')
           .single();
         if (sysMsg) {
-          void broadcastPortalNewMessageServer(ticketId, sysMsg);
+          await dispatchPortalNewMessage(ticketId, sysMsg, (ticket as { project_id?: string | null })?.project_id || null);
         }
      }
 
-     void broadcastPortalTicketStatusServer({
+     const resolvedTicketMeta = ticket as {
+       customer_id?: string | null;
+       organization_id?: string | null;
+       project_id?: string | null;
+       assigned_agent_id?: string | null;
+     };
+
+     await dispatchPortalTicketStatus({
        ticketId,
-       customerId: ticket?.customer_id || null,
+       customerId: resolvedTicketMeta?.customer_id || null,
+       organizationId: resolvedTicketMeta?.organization_id || null,
+       projectId: resolvedTicketMeta?.project_id || null,
        status: targetStatus,
-       assigned_agent_id: ticket?.assigned_agent_id || null,
+       assigned_agent_id: resolvedTicketMeta?.assigned_agent_id || null,
        resolution_summary: resolutionSummary,
      });
    } catch (postError) {
@@ -532,12 +515,43 @@ export async function reviewFixCompletedAction(
     ]);
   }
 
-  void broadcastPortalTicketStatusServer({
-    ticketId,
-    customerId: (updated as { customer_id?: string | null })?.customer_id || null,
-    status: targetStatus,
-    assigned_agent_id: (updated as { assigned_agent_id?: string | null })?.assigned_agent_id || null,
-  });
+  const updatedMeta = updated as {
+    customer_id?: string | null;
+    organization_id?: string | null;
+    project_id?: string | null;
+    assigned_agent_id?: string | null;
+    ticket_no?: string | null;
+  };
+
+  await Promise.all([
+    dispatchPortalTicketStatus({
+      ticketId,
+      customerId: updatedMeta?.customer_id || null,
+      organizationId: updatedMeta?.organization_id || null,
+      projectId: updatedMeta?.project_id || null,
+      status: targetStatus,
+      assigned_agent_id: updatedMeta?.assigned_agent_id || null,
+    }),
+    dispatchStaffTicketUpdatedNotification({
+      event: 'handoff_updated',
+      update: {
+        id: ticketId,
+        ticket_no: updatedMeta?.ticket_no || null,
+        status: targetStatus,
+        previous_status: 'Fix Completed',
+        project_id: updatedMeta?.project_id || null,
+        assigned_agent_id: updatedMeta?.assigned_agent_id || null,
+        target_agent_id:
+          currentTicket.assigned_agent_id && currentTicket.assigned_agent_id !== user.id
+            ? currentTicket.assigned_agent_id
+            : null,
+        note:
+          note?.trim() ||
+          `Owner requested more work after verification review. Status returned to ${targetStatus}`,
+        updated_at: new Date().toISOString(),
+      },
+    }),
+  ]);
 
   invalidateAllLiveCaches();
   invalidateAllPreviewCaches();

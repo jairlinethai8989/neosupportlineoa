@@ -5,9 +5,9 @@ import { createServerClient } from '@supabase/ssr';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import {
-  broadcastPortalMessageUnsentServer,
-  broadcastPortalNewMessageServer,
-} from '@/lib/portal/realtimeBroadcast';
+  dispatchPortalMessageUnsent,
+  dispatchPortalNewMessage,
+} from '@/modules/notifications/service';
 
 /**
  * Syncs an agent reply to the customer's LIFF Portal via Supabase Realtime Broadcast
@@ -38,7 +38,7 @@ async function syncAgentReplyToPortalInternal(
     const resolvedTicketId = conversation?.current_ticket_id || null;
     if (!resolvedTicketId) return false;
 
-    void broadcastPortalNewMessageServer(resolvedTicketId, {
+    await dispatchPortalNewMessage(resolvedTicketId, {
       id: `sync_${Date.now()}`,
       ticket_id: resolvedTicketId,
       conversation_id: conversationId,
@@ -98,7 +98,7 @@ async function verifyAgentRole(userId: string) {
 }
 
 export async function sendAgentMessageAction(
-  conversationId: string, 
+  conversationId: string | null, 
   ticketId: string | null, 
   content: string, 
   messageType: string = 'text',
@@ -128,15 +128,21 @@ export async function sendAgentMessageAction(
 
   if (!isInternal) {
     if (insertedMsg && ticketId) {
-      void broadcastPortalNewMessageServer(ticketId, insertedMsg);
+      await dispatchPortalNewMessage(ticketId, insertedMsg);
     }
 
-    await supabaseAdmin.from('conversations').update({
-      last_message_at: new Date().toISOString()
-    }).eq('id', conversationId);
+    if (conversationId) {
+      await supabaseAdmin.from('conversations').update({
+        last_message_at: new Date().toISOString()
+      }).eq('id', conversationId);
 
-    void syncAgentReplyToPortalInternal(conversationId, ticketId, content, messageType);
+      if (!ticketId) {
+        await syncAgentReplyToPortalInternal(conversationId, ticketId, content, messageType);
+      }
+    }
   }
+
+  return insertedMsg;
 }
 
 export async function sendSystemMessageAction(
@@ -212,7 +218,7 @@ export async function deleteMessageAction(messageId: string) {
     }
 
     if (message.ticket_id) {
-      void broadcastPortalMessageUnsentServer(message.ticket_id, messageId);
+      await dispatchPortalMessageUnsent(message.ticket_id, messageId);
     }
 
     invalidateAllLiveCaches();

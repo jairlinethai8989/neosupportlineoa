@@ -2,7 +2,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable @next/next/no-img-element */
 import React, { useState, useEffect, useMemo } from 'react';
-import { supabase } from '@/lib/supabase';
+import {
+  getCustomerTicketHistoryAction,
+  listCustomersAction,
+} from '@/modules/reporting/actions';
 import {
   Users,
   Search,
@@ -71,72 +74,14 @@ export default function CustomersPage() {
       return { rows: [], totalCount: 0 };
     }
 
-    const from = (page - 1) * CUSTOMERS_PAGE_SIZE;
-    const to = from + CUSTOMERS_PAGE_SIZE - 1;
-
-    const customerListSelect = `
-      id,
-      display_name,
-      full_name,
-      line_username,
-      line_user_id,
-      avatar_url,
-      project_id,
-      organization_id,
-      department_id,
-      position_id,
-      status,
-      created_at,
-      projects:project_id (id, name, code, primary_color),
-      organizations (name),
-      departments (name),
-      positions (name)
-    `;
-
-    let query = supabase
-      .from('customers')
-      .select(customerListSelect, { count: 'exact' });
-
-    if (effectiveProjectIds && effectiveProjectIds.length > 0) {
-      query = query.in('project_id', effectiveProjectIds);
-    }
-
-    if (debouncedSearch) {
-      query = query.or(
-        `display_name.ilike.%${debouncedSearch}%,full_name.ilike.%${debouncedSearch}%,line_username.ilike.%${debouncedSearch}%`
-      );
-    }
-
-    const sortColumn = sortConfig.key === 'display_name' ? 'display_name' : 'created_at';
-    const { data, count, error: fetchErr } = await query
-      .order(sortColumn, { ascending: sortConfig.direction === 'asc' })
-      .range(from, to);
-
-    if (fetchErr) {
-      console.warn('Initial fetch failed, trying compact fallback:', fetchErr.message);
-      let fallbackQuery = supabase
-        .from('customers')
-        .select('id, display_name, full_name, line_username, line_user_id, project_id, organization_id, department_id, position_id, created_at', {
-          count: 'exact',
-        });
-
-      if (effectiveProjectIds && effectiveProjectIds.length > 0) {
-        fallbackQuery = fallbackQuery.in('project_id', effectiveProjectIds);
-      }
-      if (debouncedSearch) {
-        fallbackQuery = fallbackQuery.or(
-          `display_name.ilike.%${debouncedSearch}%,full_name.ilike.%${debouncedSearch}%,line_username.ilike.%${debouncedSearch}%`
-        );
-      }
-
-      const { data: basicData, count: basicCount, error: basicErr } = await fallbackQuery
-        .order(sortColumn, { ascending: sortConfig.direction === 'asc' })
-        .range(from, to);
-
-      if (basicErr) throw basicErr;
-      return { rows: basicData || [], totalCount: basicCount || 0 };
-    }
-    return { rows: data || [], totalCount: count || 0 };
+    return listCustomersAction({
+      page,
+      pageSize: CUSTOMERS_PAGE_SIZE,
+      search: debouncedSearch,
+      sortKey: sortConfig.key,
+      sortDirection: sortConfig.direction,
+      projectIds: effectiveProjectIds,
+    });
   };
 
   const swrKey = projectsLoaded
@@ -164,17 +109,13 @@ export default function CustomersPage() {
     setLoadingHistory(true);
     setCustomerTickets([]);
     try {
-      const { data, error } = await supabase
-        .from('tickets')
-        .select('id, ticket_no, subject, status, priority, module, created_at, resolved_at')
-        .eq('customer_id', customer.id)
-        .order('created_at', { ascending: false })
-        .limit(50);
-
-      if (error) throw error;
+      const data = await getCustomerTicketHistoryAction({
+        customerId: customer.id,
+        projectIds: effectiveProjectIds,
+      });
       setCustomerTickets(data || []);
     } catch (err: any) {
-      console.error('Error fetching history:', err.message);
+      console.error('Error fetching history:', err?.message || err);
     } finally {
       setLoadingHistory(false);
     }

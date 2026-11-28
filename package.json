@@ -1,6 +1,6 @@
 {
   "name": "neo_line_oa",
-  "version": "2.3.2",
+  "version": "3.0.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -12,7 +12,8 @@
     "cleanup:locked-customers": "node delete_line_orphaned_customers_locked.js",
     "test": "playwright test",
     "test:ui": "playwright test --ui",
-    "test:unit": "vitest run"
+    "test:unit": "vitest run",
+    "db:types": "supabase gen types typescript --linked > src/types/database.types.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -36,9 +37,11 @@
     "react-dom": "19.2.4",
     "react-easy-crop": "^5.5.7",
     "recharts": "^3.8.1",
+    "server-only": "^0.0.1",
     "swr": "^2.4.1",
     "tailwind-merge": "^3.5.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "^0.18.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@next/bundle-analyzer": "^16.2.7",

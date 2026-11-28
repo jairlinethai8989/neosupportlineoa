@@ -14,7 +14,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { useNotificationContext } from '@/contexts/NotificationContext';
-import { supabase } from '@/lib/supabase';
+import { exportDashboardTicketsAction } from '@/modules/reporting/actions';
 import Skeleton from '@/components/ui/Skeleton';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { useAppContext } from '@/contexts/AppContext';
@@ -318,52 +318,22 @@ export function DashboardHomeClient({
     let rows = exportTicketsRows;
 
     if (exportTicketsKey !== currentWindowKey || rows.length === 0) {
-      const exportSelect = `
-        id,
-        ticket_no,
-        subject,
-        status,
-        priority,
-        created_at,
-        updated_at,
-        customers!tickets_customer_id_fkey (display_name),
-        assigned_agent:profiles!assigned_agent_id (full_name)
-      `;
-      let query = supabase
-        .from('tickets')
-        .select(exportSelect)
-        .gte('created_at', dateWindow.from.toISOString())
-        .lte('created_at', dateWindow.to.toISOString());
-
-      if (effectiveProjectIds && effectiveProjectIds.length > 0) {
-        query = query.in('project_id', effectiveProjectIds);
-      }
-      if (selectedHospital) {
-        query = query.eq('organization_id', selectedHospital);
-      }
-      if (selectedModule) {
-        query = query.eq('module', selectedModule);
-      }
-      if (selectedIssueType) {
-        query = query.eq('issue_type', selectedIssueType);
-      }
-
-      const { data, error } = await query.order('created_at', { ascending: false });
-
-      if (error) {
-        console.error('Export fetch error:', error.message);
+      try {
+        rows = await exportDashboardTicketsAction({
+          fromIso: dateWindow.from.toISOString(),
+          toIso: dateWindow.to.toISOString(),
+          projectIds: effectiveProjectIds,
+          organizationId: selectedHospital || undefined,
+          module: selectedModule || undefined,
+          issueType: selectedIssueType || undefined,
+        });
+        setExportTicketsRows(rows);
+        setExportTicketsKey(currentWindowKey);
+      } catch (err: any) {
+        console.error('Export fetch error:', err?.message || err);
         alert(t('dashboard.exportError') || 'ไม่สามารถดึงข้อมูลได้ กรุณาลองใหม่อีกครั้ง');
         return;
       }
-
-      rows = (data || []).map((row: any) => ({
-        ...row,
-        customer_name: row.customers?.display_name || '-',
-        agent_name: row.assigned_agent?.full_name || '-',
-        resolved_at: row.updated_at,
-      }));
-      setExportTicketsRows(rows);
-      setExportTicketsKey(currentWindowKey);
     }
 
     const preview: ExportPreviewData = {

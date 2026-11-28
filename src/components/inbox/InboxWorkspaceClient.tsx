@@ -22,7 +22,10 @@ import {
   getInboxDeleteFailedMessage,
   getInboxUploadFailedMessage,
 } from '@/lib/inbox/feedback';
-import { getInboxConversationById, getInboxConversationByTicketId } from '@/lib/inbox/queries';
+import {
+  getInboxConversationByIdAction as getInboxConversationById,
+  getInboxConversationByTicketIdAction as getInboxConversationByTicketId,
+} from '@/modules/conversations/actions';
 import { deleteInboxMessage, uploadInboxChatMedia } from '@/lib/inbox/mutations';
 import type { InitialInboxBootstrap } from '@/lib/server/inboxBootstrap';
 import type { InboxConversation, InboxViewMode } from '@/types/inbox';

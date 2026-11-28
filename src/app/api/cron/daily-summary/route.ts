@@ -1,6 +1,10 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { DateTime } from 'luxon';
-import { analyticsService } from '@/lib/services/analyticsService';
+import {
+  getDailyDetailedSummaryServer,
+  getDailySummaryStatsServer,
+} from '@/modules/reporting/service';
 import { sendLineGroupFlexNotification } from '@/lib/utils/lineNotifications';
 import { getReportBroadcastSettings, type ReportScheduleRow, type ReportSet } from '@/lib/reports/broadcastSettings';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
@@ -96,7 +100,7 @@ function getRangeByDate(date: DateTime) {
 }
 
 async function sendSetOne(targetGroupId: string, dateLabel: string, startDateStr: string, endDateStr: string) {
-  const stats = await analyticsService.getSummaryStats(startDateStr, endDateStr);
+  const stats = await getDailySummaryStatsServer(startDateStr, endDateStr);
   const card = {
     type: 'bubble',
     size: 'mega',
@@ -118,7 +122,7 @@ async function sendSetOne(targetGroupId: string, dateLabel: string, startDateStr
 }
 
 async function sendSetTwo(targetGroupId: string, dateLabel: string, startDateStr: string, endDateStr: string) {
-  const details = await analyticsService.getDetailedSummary(startDateStr, endDateStr);
+  const details = await getDailyDetailedSummaryServer(startDateStr, endDateStr);
   if (!details.length) return { details };
 
   const grouped: Record<string, DetailTicket[]> = {};
@@ -151,13 +155,25 @@ async function sendSetTwo(targetGroupId: string, dateLabel: string, startDateStr
   return { details };
 }
 
+function isValidCronSecret(provided: string | null, expected: string): boolean {
+  if (!provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
-  const key = searchParams.get('key');
+  const queryKey = searchParams.get('key');
+  const authHeader = req.headers.get('authorization');
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   const cronSecret = process.env.CRON_SECRET;
 
   if (!cronSecret) return NextResponse.json({ error: 'System not configured for cron' }, { status: 500 });
-  if (key !== cronSecret) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!isValidCronSecret(bearerToken, cronSecret) && !isValidCronSecret(queryKey, cronSecret)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
 
   try {
     const now = DateTime.now().setZone('Asia/Bangkok');

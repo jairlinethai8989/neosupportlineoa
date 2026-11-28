@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import type { ProjectCredentials, ProjectPublicConfig } from '@/types/project';
 
@@ -76,13 +77,8 @@ function writeCache(key: string, value: ProjectCredentials) {
   projectCache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
 }
 
-export async function resolveProjectBySlug(slug?: string | null): Promise<ProjectCredentials | null> {
-  const normalizedSlug = slug?.trim().toLowerCase() || '';
-  const cacheKey = `slug:${normalizedSlug || '__default__'}`;
-  const cached = readCache(cacheKey);
-  if (cached) return cached;
-
-  try {
+const fetchProjectBySlugCached = unstable_cache(
+  async (normalizedSlug: string): Promise<ProjectCredentials | null> => {
     let query = supabaseAdmin
       .from('projects')
       .select(PROJECT_SELECT_COLUMNS)
@@ -95,31 +91,68 @@ export async function resolveProjectBySlug(slug?: string | null): Promise<Projec
     }
 
     const { data, error } = await query.limit(1).maybeSingle();
-    if (error) {
-      console.warn('[projectResolver] Query failed, falling back to env if default:', error.message);
-      if (!normalizedSlug || normalizedSlug === 'default') {
-        return getEnvFallbackProject();
-      }
-      return null;
-    }
+    if (error || !data) return null;
+    return withEnvCredentialFallbacks(data as ProjectCredentials);
+  },
+  ['neo-project-by-slug-v2'],
+  { revalidate: 60, tags: ['projects', 'master-data', 'portal-config'] }
+);
 
-    if (!data) {
-      if (!normalizedSlug) {
-        return getEnvFallbackProject();
-      }
-      return null;
-    }
+const fetchProjectByIdCached = unstable_cache(
+  async (normalizedId: string): Promise<ProjectCredentials | null> => {
+    const { data, error } = await supabaseAdmin
+      .from('projects')
+      .select(PROJECT_SELECT_COLUMNS)
+      .eq('id', normalizedId)
+      .maybeSingle();
 
-    const resolved = withEnvCredentialFallbacks(data as ProjectCredentials);
-    writeCache(cacheKey, resolved);
-    writeCache(`id:${resolved.id}`, resolved);
-    return resolved;
-  } catch (err) {
-    console.warn('[projectResolver] Unexpected error:', err);
+    if (error || !data) return null;
+    return withEnvCredentialFallbacks(data as ProjectCredentials);
+  },
+  ['neo-project-by-id-v2'],
+  { revalidate: 60, tags: ['projects', 'master-data', 'portal-config'] }
+);
+
+export async function resolveProjectBySlug(slug?: string | null): Promise<ProjectCredentials | null> {
+  const normalizedSlug = slug?.trim().toLowerCase() || '';
+  const cacheKey = `slug:${normalizedSlug || '__default__'}`;
+
+  try {
+    const resolved = await fetchProjectBySlugCached(normalizedSlug);
+    if (resolved) return resolved;
     if (!normalizedSlug || normalizedSlug === 'default') {
       return getEnvFallbackProject();
     }
     return null;
+  } catch {
+    // Fallback outside Next.js incremental cache context (e.g. Vitest or CLI scripts)
+    const cached = readCache(cacheKey);
+    if (cached) return cached;
+    try {
+      let query = supabaseAdmin
+        .from('projects')
+        .select(PROJECT_SELECT_COLUMNS)
+        .eq('is_active', true);
+
+      if (normalizedSlug) {
+        query = query.eq('slug', normalizedSlug);
+      } else {
+        query = query.order('is_default', { ascending: false }).order('created_at', { ascending: true });
+      }
+
+      const { data, error } = await query.limit(1).maybeSingle();
+      if (error || !data) {
+        return !normalizedSlug || normalizedSlug === 'default' ? getEnvFallbackProject() : null;
+      }
+
+      const resolved = withEnvCredentialFallbacks(data as ProjectCredentials);
+      writeCache(cacheKey, resolved);
+      writeCache(`id:${resolved.id}`, resolved);
+      return resolved;
+    } catch (err) {
+      console.warn('[projectResolver] Unexpected error:', err);
+      return !normalizedSlug || normalizedSlug === 'default' ? getEnvFallbackProject() : null;
+    }
   }
 }
 
@@ -130,26 +163,28 @@ export async function resolveProjectById(projectId?: string | null): Promise<Pro
   }
 
   const cacheKey = `id:${normalizedId}`;
-  const cached = readCache(cacheKey);
-  if (cached) return cached;
 
   try {
-    const { data, error } = await supabaseAdmin
-      .from('projects')
-      .select(PROJECT_SELECT_COLUMNS)
-      .eq('id', normalizedId)
-      .maybeSingle();
+    return await fetchProjectByIdCached(normalizedId);
+  } catch {
+    const cached = readCache(cacheKey);
+    if (cached) return cached;
+    try {
+      const { data, error } = await supabaseAdmin
+        .from('projects')
+        .select(PROJECT_SELECT_COLUMNS)
+        .eq('id', normalizedId)
+        .maybeSingle();
 
-    if (error || !data) {
+      if (error || !data) return null;
+
+      const resolved = withEnvCredentialFallbacks(data as ProjectCredentials);
+      writeCache(cacheKey, resolved);
+      writeCache(`slug:${resolved.slug}`, resolved);
+      return resolved;
+    } catch {
       return null;
     }
-
-    const resolved = withEnvCredentialFallbacks(data as ProjectCredentials);
-    writeCache(cacheKey, resolved);
-    writeCache(`slug:${resolved.slug}`, resolved);
-    return resolved;
-  } catch {
-    return null;
   }
 }
 
