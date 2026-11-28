@@ -71,6 +71,27 @@ export async function broadcastPortalMessageUnsentServer(
   });
 }
 
+export const STAFF_NEW_TICKETS_CHANNEL = 'staff-new-tickets';
+
+export interface StaffNewTicketBroadcastPayload {
+  id: string;
+  ticket_no: string;
+  subject: string;
+  status: string;
+  project_id?: string | null;
+  organization_name?: string | null;
+  customer_name?: string | null;
+  created_at: string;
+}
+
+export async function broadcastStaffNewTicketServer(payload: StaffNewTicketBroadcastPayload) {
+  await sendServerBroadcast(
+    STAFF_NEW_TICKETS_CHANNEL,
+    'new_ticket',
+    payload as unknown as Record<string, unknown>
+  );
+}
+
 export async function broadcastPortalTicketStatusServer(input: {
   ticketId: string;
   customerId?: string | null;

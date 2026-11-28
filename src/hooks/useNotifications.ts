@@ -570,7 +570,11 @@ export function useNotifications(
   const scheduleFetchInboxCountRef = useRef(scheduleFetchInboxCount);
   const scheduleFetchSlaBreachesRef = useRef(scheduleFetchSlaBreaches);
 
+  const effectiveProjectIdsRef = useRef<string[] | null>(effectiveProjectIds);
+  const notifiedTicketIdsRef = useRef<Set<string>>(new Set());
+
   // Sync refs with the latest state values on render
+  useEffect(() => { effectiveProjectIdsRef.current = effectiveProjectIds; }, [effectiveProjectIds]);
   useEffect(() => { prefTransferRef.current = prefTransfer; }, [prefTransfer]);
   useEffect(() => { prefNewMessageRef.current = prefNewMessage; }, [prefNewMessage]);
   useEffect(() => { addToastRef.current = addToast; }, [addToast]);
@@ -591,18 +595,18 @@ export function useNotifications(
     
     if (typeof window !== 'undefined') {
       const m = localStorage.getItem('neo_notif_muted'); if (m !== null) setIsMuted(m === 'true');
-      const mode = localStorage.getItem(SOUND_MODE_KEY); if (mode === 'beep' || mode === 'voice') setSoundModeState(mode as any);
-      const voice = localStorage.getItem(SOUND_VOICE_KEY); if (voice === 'female' || voice === 'male') setSoundVoiceState(voice as any);
+      const mode = localStorage.getItem(SOUND_MODE_KEY); if (mode) setSoundModeState(mode as NotificationSoundMode);
+      const voice = localStorage.getItem(SOUND_VOICE_KEY); if (voice === 'female' || voice === 'male') setSoundVoiceState(voice as NotificationVoiceOption);
     }
 
     if (userProfile) {
-      if (userProfile.notif_sound_enabled !== undefined) setIsMuted(!userProfile.notif_sound_enabled);
-      if (userProfile.notif_sound_mode) setSoundModeState(userProfile.notif_sound_mode);
-      if (userProfile.notif_sound_voice) setSoundVoiceState(userProfile.notif_sound_voice);
-      if (userProfile.notif_event_new_ticket !== undefined) setPrefNewTicket(userProfile.notif_event_new_ticket);
-      if (userProfile.notif_event_new_message !== undefined) setPrefNewMessage(userProfile.notif_event_new_message);
-      if (userProfile.notif_event_transfer !== undefined) setPrefTransfer(userProfile.notif_event_transfer);
-      if (userProfile.notif_event_sla_warning !== undefined) setPrefSlaWarning(userProfile.notif_event_sla_warning);
+      if (typeof userProfile.notif_sound_enabled === 'boolean') setIsMuted(!userProfile.notif_sound_enabled);
+      if (typeof userProfile.notif_sound_mode === 'string' && userProfile.notif_sound_mode) setSoundModeState(userProfile.notif_sound_mode as NotificationSoundMode);
+      if (userProfile.notif_sound_voice === 'female' || userProfile.notif_sound_voice === 'male') setSoundVoiceState(userProfile.notif_sound_voice);
+      if (typeof userProfile.notif_event_new_ticket === 'boolean') setPrefNewTicket(userProfile.notif_event_new_ticket);
+      if (typeof userProfile.notif_event_new_message === 'boolean') setPrefNewMessage(userProfile.notif_event_new_message);
+      if (typeof userProfile.notif_event_transfer === 'boolean') setPrefTransfer(userProfile.notif_event_transfer);
+      if (typeof userProfile.notif_event_sla_warning === 'boolean') setPrefSlaWarning(userProfile.notif_event_sla_warning);
     }
   }, [agentId, userProfile]);
 
@@ -621,9 +625,155 @@ export function useNotifications(
     }
   }, [agentId, projectScopeKey, fetchNewTicketsCount, fetchInboxCount]);
 
-  // Effect 2: Setup real-time subscriptions and initialize log/SLA fetching (deferred after first paint)
+  // Effect 2: Setup real-time subscriptions (after ensuring Realtime JWT auth) and initialize log/SLA fetching
   useEffect(() => {
     if (!agentId) return;
+
+    let cancelled = false;
+    let consolidatedChannel: ReturnType<typeof supabase.channel> | null = null;
+    let broadcastChannel: ReturnType<typeof supabase.channel> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+
+    const handleNewTicketEvent = (row: {
+      id?: string;
+      ticket_no?: string;
+      subject?: string;
+      status?: string;
+      project_id?: string | null;
+      organization_name?: string | null;
+    }) => {
+      scheduleFetchNewTicketsCountRef.current(400);
+      const statusLower = String(row.status || 'new').toLowerCase();
+      if (statusLower !== 'new' || isFirstLoad.current) return;
+
+      const scoped = effectiveProjectIdsRef.current;
+      if (Array.isArray(scoped)) {
+        if (scoped.length === 0) return;
+        if (row.project_id && !scoped.includes(row.project_id)) return;
+      }
+
+      const ticketId = row.id ? String(row.id) : '';
+      if (ticketId) {
+        if (notifiedTicketIdsRef.current.has(ticketId)) return;
+        notifiedTicketIdsRef.current.add(ticketId);
+        if (notifiedTicketIdsRef.current.size > 100) {
+          const oldest = notifiedTicketIdsRef.current.values().next().value;
+          if (oldest) notifiedTicketIdsRef.current.delete(oldest);
+        }
+      }
+
+      const titleBase = getStaffMessage(locale, 'notificationsHub.alerts.newTicketTitle');
+      const title = row.ticket_no ? `${titleBase} #${row.ticket_no}` : titleBase;
+      const bodyText = row.subject
+        ? (row.organization_name ? `${row.organization_name} · ${row.subject}` : row.subject)
+        : (row.ticket_no ? `#${row.ticket_no}` : titleBase);
+
+      addToastRef.current({
+        id: `t-tkt-${ticketId || Date.now()}`,
+        type: 'ticket',
+        title,
+        body: bodyText,
+        ticketId: ticketId || undefined,
+        ticketNo: row.ticket_no,
+      });
+      playNewTicketSoundRef.current();
+    };
+
+    const cleanupChannels = () => {
+      if (consolidatedChannel) {
+        void supabase.removeChannel(consolidatedChannel);
+        consolidatedChannel = null;
+      }
+      if (broadcastChannel) {
+        void supabase.removeChannel(broadcastChannel);
+        broadcastChannel = null;
+      }
+    };
+
+    const setupRealtimeChannels = async () => {
+      try {
+        // Critical: hydrate Realtime WebSocket with the authenticated user's JWT
+        // BEFORE subscribing to RLS-protected postgres_changes tables (SSR fast-boot skips client getSession).
+        const { data: { session } } = await supabase.auth.getSession();
+        if (cancelled) return;
+        if (session?.access_token) {
+          await supabase.realtime.setAuth(session.access_token);
+        }
+      } catch (err) {
+        console.warn('[Notifications] Failed to sync Realtime auth token:', err);
+      }
+
+      if (cancelled) return;
+      cleanupChannels();
+
+      const scheduleRetry = () => {
+        if (cancelled || retryTimer) return;
+        const delayMs = Math.min(30_000, 2000 * Math.pow(2, retryAttempt));
+        retryAttempt = Math.min(retryAttempt + 1, 4);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (!cancelled) void setupRealtimeChannels();
+        }, delayMs);
+      };
+
+      consolidatedChannel = supabase.channel(`global-notifications-${agentId}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'ticket_logs' }, (p) => {
+          setLastDbEvent({ table: 'ticket_logs', action: p.eventType as any, payload: p, occurredAt: Date.now() });
+          if (p.eventType !== 'INSERT') return;
+          const row = p.new as any; if (row.to_user_id !== agentId && row.performer_id !== agentId) return;
+          scheduleFetchLogsRef.current(250); scheduleFetchSlaBreachesRef.current(900);
+          if (isFirstLoad.current || !prefTransferRef.current) return;
+          addToastRef.current({ id: `t-log-${Date.now()}`, type: 'ticket', title: 'ใบงานได้รับการอัปเดต', body: row.note || 'ดูรายละเอียดในกล่องข้อความ', ticketId: row.ticket_id });
+        })
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => {
+          const row = p.new as any; if (row.sender_type !== 'customer' || row.message_type === 'system') return;
+          if (isFirstLoad.current || !prefNewMessageRef.current) return;
+          addToastRef.current({ id: `t-msg-${Date.now()}`, type: 'message', title: getStaffMessage(locale, 'notificationsHub.alerts.newMessageTitle'), body: (row.content as string)?.slice(0, 60), conversationId: row.conversation_id });
+        })
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'tickets' }, (p) => {
+          setLastDbEvent({ table: 'tickets', action: 'INSERT', payload: p, occurredAt: Date.now() });
+          const row = p.new as any;
+          handleNewTicketEvent(row);
+        })
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'tickets' }, (p) => {
+          setLastDbEvent({ table: 'tickets', action: 'UPDATE', payload: p, occurredAt: Date.now() });
+          const ns = String((p.new as any).status).toLowerCase();
+          const ps = String((p.old as any).status).toLowerCase();
+          if (ns === 'new' || ps === 'new') scheduleFetchNewTicketsCountRef.current(450);
+        })
+        .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'tickets' }, (p) => {
+          setLastDbEvent({ table: 'tickets', action: 'DELETE', payload: p, occurredAt: Date.now() });
+          scheduleFetchNewTicketsCountRef.current(450);
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, (p) => {
+          setLastDbEvent({ table: 'conversations', action: p.eventType as any, payload: p, occurredAt: Date.now() });
+          scheduleFetchInboxCountRef.current(400);
+        })
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            retryAttempt = 0;
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            scheduleRetry();
+          }
+        });
+
+      // Server-side Broadcast backup channel for instant new-ticket alerts (immune to WALRUS/RLS lag)
+      broadcastChannel = supabase.channel('staff-new-tickets')
+        .on('broadcast', { event: 'new_ticket' }, (msg) => {
+          const payload = (msg?.payload || {}) as {
+            id?: string;
+            ticket_no?: string;
+            subject?: string;
+            status?: string;
+            project_id?: string | null;
+            organization_name?: string | null;
+          };
+          setLastDbEvent({ table: 'tickets', action: 'INSERT', payload: { new: payload }, occurredAt: Date.now() });
+          handleNewTicketEvent(payload);
+        })
+        .subscribe();
+    };
 
     const initTimer = setTimeout(() => {
       void fetchLogsRef.current();
@@ -634,48 +784,22 @@ export function useNotifications(
       scheduleFetchSlaBreachesRef.current(1200);
     }, 2200);
 
-    const consolidatedChannel = supabase.channel(`global-notifications-${agentId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ticket_logs' }, (p) => {
-        setLastDbEvent({ table: 'ticket_logs', action: p.eventType as any, payload: p, occurredAt: Date.now() });
-        if (p.eventType !== 'INSERT') return;
-        const row = p.new as any; if (row.to_user_id !== agentId && row.performer_id !== agentId) return;
-        scheduleFetchLogsRef.current(250); scheduleFetchSlaBreachesRef.current(900);
-        if (isFirstLoad.current || !prefTransferRef.current) return;
-        addToastRef.current({ id: `t-log-${Date.now()}`, type: 'ticket', title: 'ใบงานได้รับการอัปเดต', body: row.note || 'ดูรายละเอียดในกล่องข้อความ', ticketId: row.ticket_id });
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => {
-        const row = p.new as any; if (row.sender_type !== 'customer' || row.message_type === 'system') return;
-        if (isFirstLoad.current || !prefNewMessageRef.current) return;
-        addToastRef.current({ id: `t-msg-${Date.now()}`, type: 'message', title: getStaffMessage(locale, 'notificationsHub.alerts.newMessageTitle'), body: (row.content as string)?.slice(0, 60), conversationId: row.conversation_id });
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'tickets' }, (p) => {
-        setLastDbEvent({ table: 'tickets', action: 'INSERT', payload: p, occurredAt: Date.now() });
-        const row = p.new as any; scheduleFetchNewTicketsCountRef.current(400);
-        if ((row.status || '').toLowerCase() !== 'new' || isFirstLoad.current) return;
-        addToastRef.current({ id: `t-tkt-${Date.now()}`, type: 'ticket', title: getStaffMessage(locale, 'notificationsHub.alerts.newTicketTitle'), body: row.subject, ticketId: row.id, ticketNo: row.ticket_no });
-        playNewTicketSoundRef.current();
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'tickets' }, (p) => {
-        setLastDbEvent({ table: 'tickets', action: 'UPDATE', payload: p, occurredAt: Date.now() });
-        const ns = String((p.new as any).status).toLowerCase();
-        const ps = String((p.old as any).status).toLowerCase();
-        if (ns === 'new' || ps === 'new') scheduleFetchNewTicketsCountRef.current(450);
-      })
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'tickets' }, (p) => { 
-        setLastDbEvent({ table: 'tickets', action: 'DELETE', payload: p, occurredAt: Date.now() });
-        scheduleFetchNewTicketsCountRef.current(450); 
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, (p) => {
-        setLastDbEvent({ table: 'conversations', action: p.eventType as any, payload: p, occurredAt: Date.now() });
-        scheduleFetchInboxCountRef.current(400);
-      })
-      .subscribe();
+    void setupRealtimeChannels();
+
+    const { data: { subscription: authSubscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.access_token) {
+        void supabase.realtime.setAuth(session.access_token);
+      }
+    });
 
     const slaInterval = setInterval(() => { scheduleFetchSlaBreachesRef.current(0); }, 120_000);
-    const firstLoadTimer = setTimeout(() => { isFirstLoad.current = false; }, 2500);
+    const firstLoadTimer = setTimeout(() => { isFirstLoad.current = false; }, 1500);
 
     return () => {
-      supabase.removeChannel(consolidatedChannel);
+      cancelled = true;
+      authSubscription.unsubscribe();
+      cleanupChannels();
+      if (retryTimer) clearTimeout(retryTimer);
       clearTimeout(initTimer);
       clearInterval(slaInterval); clearTimeout(firstLoadTimer);
       if (logsRefreshTimerRef.current) clearTimeout(logsRefreshTimerRef.current);

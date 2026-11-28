@@ -138,17 +138,33 @@ export default function ToastItem({ toast, onDismiss }: ToastItemProps) {
         {/* Text */}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
-            <p
-              style={{
-                fontSize: '13px',
-                fontWeight: '700',
-                color: 'var(--text-main)',
-                lineHeight: '1.4',
-                marginTop: '2px'
-              }}
-            >
-              {toast.body}
-            </p>
+            <div style={{ minWidth: 0 }}>
+              {toast.title ? (
+                <p
+                  style={{
+                    fontSize: '12px',
+                    fontWeight: '700',
+                    color: cfg.color,
+                    lineHeight: '1.3',
+                    marginBottom: '2px',
+                  }}
+                >
+                  {toast.title}
+                </p>
+              ) : null}
+              <p
+                style={{
+                  fontSize: '13px',
+                  fontWeight: '600',
+                  color: 'var(--text-main)',
+                  lineHeight: '1.4',
+                  marginTop: '2px',
+                  wordBreak: 'break-word',
+                }}
+              >
+                {toast.body || toast.title || cfg.label}
+              </p>
+            </div>
             <button
               onClick={(e) => { e.stopPropagation(); handleDismiss(); }}
               style={{

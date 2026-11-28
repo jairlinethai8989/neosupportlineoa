@@ -21,6 +21,7 @@ import {
   normalizeImpactLevel,
   normalizeWorkgroupCategory,
 } from '@/lib/tickets/triage';
+import { broadcastStaffNewTicketServer } from '@/lib/portal/realtimeBroadcast';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const APP_BASE_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app').replace(/\/$/, '');
@@ -211,6 +212,17 @@ export async function createPortalTicketAction(input: {
 
   invalidateAllLiveCaches();
   invalidateAllPreviewCaches();
+
+  void broadcastStaffNewTicketServer({
+    id: createdTicket.id,
+    ticket_no: ticketNo,
+    subject,
+    status: 'New',
+    project_id: effectiveProjectId,
+    organization_name: orgName,
+    customer_name: customer.display_name || null,
+    created_at: now.toISOString(),
+  });
 
   const preview = description.length > 140 ? `${description.slice(0, 140)}...` : description;
   const projectLabel = project?.name ? `[${project.name}] ` : '';
