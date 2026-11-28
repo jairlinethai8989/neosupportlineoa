@@ -1,6 +1,6 @@
 {
   "name": "neo_line_oa",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -13,7 +13,8 @@
     "test": "playwright test",
     "test:ui": "playwright test --ui",
     "test:unit": "vitest run",
-    "db:types": "supabase gen types typescript --linked > src/types/database.types.ts"
+    "db:types": "supabase gen types typescript --linked > src/types/database.types.ts",
+    "db:types:live": "node scripts/generate-db-types.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

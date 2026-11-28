@@ -27,8 +27,7 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-import { auditService } from '@/lib/services/auditService';
+import { listAuditAgentsAction, listAuditLogsAction } from '@/modules/settings/actions';
 import { useAppContext } from '@/contexts/AppContext';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { translateAuditAction, translateTicketStatus } from '@/lib/i18n/staff';
@@ -86,33 +85,13 @@ export default function AuditLogPage() {
   const fetchLogs = useCallback(async () => {
     setLoading(true);
     try {
-      if (activeTab === 'ticket') {
-        let query = supabase
-          .from('ticket_logs')
-          .select(`
-            *,
-            performer:profiles!performer_id(full_name, avatar_url),
-            target_user:profiles!to_user_id(full_name),
-            tickets(ticket_no, subject)
-          `)
-          .order('created_at', { ascending: false })
-          .limit(limit);
-
-        if (selectedAgent !== 'all') query = query.eq('performer_id', selectedAgent);
-        if (selectedAction !== 'all') query = query.eq('action_type', selectedAction);
-
-        const { data, error } = await query;
-        if (error) throw error;
-        setLogs(data || []);
-      } else {
-        const { data, error } = await auditService.getSystemLogs({
-          agentId: selectedAgent,
-          actionType: selectedAction,
-          limit,
-        });
-        if (error) throw error;
-        setLogs(data || []);
-      }
+      const data = await listAuditLogsAction({
+        tab: activeTab,
+        agentId: selectedAgent,
+        actionType: selectedAction,
+        limit,
+      });
+      setLogs(data || []);
     } catch (err) {
       console.error('Error fetching logs:', err);
     } finally {
@@ -121,8 +100,12 @@ export default function AuditLogPage() {
   }, [activeTab, selectedAgent, selectedAction, limit]);
 
   const fetchAgents = useCallback(async () => {
-    const { data } = await supabase.from('profiles').select('id, full_name');
-    setAgents(data || []);
+    try {
+      const data = await listAuditAgentsAction();
+      setAgents(data || []);
+    } catch (err) {
+      console.error('Error fetching agents:', err);
+    }
   }, []);
 
   useEffect(() => {

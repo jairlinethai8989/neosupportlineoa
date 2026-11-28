@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Building, Camera, ChevronLeft, Loader2, Save, ShieldCheck } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { getBrandingSettingsAction, saveBrandingSettingsAction } from '@/modules/settings/actions';
 import { useNotificationContext } from '@/contexts/NotificationContext';
 import { useAppContext } from '@/contexts/AppContext';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
@@ -39,13 +40,14 @@ export default function BrandingSettingsPage() {
 
   useEffect(() => {
     async function fetchData() {
-      const { data: c } = await supabase
-        .from('company_settings')
-        .select('id, company_name, logo_url')
-        .limit(1)
-        .single();
-      setCompany(c);
-      setLoading(false);
+      try {
+        const c = await getBrandingSettingsAction();
+        setCompany(c);
+      } catch (err) {
+        console.error('Failed to load branding settings:', err);
+      } finally {
+        setLoading(false);
+      }
     }
     fetchData();
   }, []);
@@ -85,46 +87,12 @@ export default function BrandingSettingsPage() {
   const handleSaveCompany = async () => {
     setSaving(true);
     try {
-      if (company?.id) {
-        const { error } = await supabase
-          .from('company_settings')
-          .update({
-            company_name: company.company_name,
-            logo_url: company.logo_url,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', company.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from('company_settings').insert([
-          {
-            company_name: company?.company_name,
-            logo_url: company?.logo_url,
-          },
-        ]);
-        if (error) throw error;
-      }
-
-      try {
-        const { auditService } = await import('@/lib/services/auditService');
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-        await auditService.log({
-          performer_id: user?.id,
-          action_type: 'BRANDING_UPDATE',
-          entity_type: 'COMPANY',
-          entity_id: company?.id,
-          new_data: {
-            company_name: company?.company_name,
-            logo_url: company?.logo_url,
-            active_threshold_minutes: company?.active_threshold_minutes || 15,
-          },
-          note: `Updated corporate branding and active threshold settings`,
-        });
-      } catch (logErr) {
-        console.error('Logging failed:', logErr);
-      }
+      await saveBrandingSettingsAction({
+        id: company?.id || null,
+        company_name: company?.company_name ?? null,
+        logo_url: company?.logo_url ?? null,
+        active_threshold_minutes: company?.active_threshold_minutes || 15,
+      });
 
       addToast({
         id: 'branding-save',

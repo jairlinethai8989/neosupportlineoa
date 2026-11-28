@@ -21,7 +21,12 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { auditService } from '@/lib/services/auditService';
+import {
+  getMyProfileSettingsBundleAction,
+  updateMyProfileSettingsAction,
+  updateMyProfileSignatureAction,
+  updateMyProfileTemplatesAction,
+} from '@/modules/settings/actions';
 import { SignaturePad } from '@/components/profile/SignaturePad';
 import { ImageCropper } from '@/components/profile/ImageCropper';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
@@ -99,21 +104,15 @@ export default function ProfileSettingsPage() {
 
   useEffect(() => {
     async function fetchData() {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        const { data: p } = await supabase.from('profiles').select('*').eq('id', user.id).single();
-        const { data: depts } = await supabase
-          .from('departments')
-          .select('name')
-          .eq('is_active', true)
-          .eq('dept_type', 'organization')
-          .order('name');
-        setProfile(p);
-        if (depts) setCompanyDepts(depts.map((d) => d.name));
+      try {
+        const bundle = await getMyProfileSettingsBundleAction();
+        setProfile(bundle.profile);
+        setCompanyDepts(bundle.companyDepts);
+      } catch (err) {
+        console.error('Failed to load profile settings:', err);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     }
     fetchData();
   }, []);
@@ -174,15 +173,7 @@ export default function ProfileSettingsPage() {
         data: { publicUrl },
       } = supabase.storage.from('chat_media').getPublicUrl(filePath);
 
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          signature_url: publicUrl,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', profile.id);
-
-      if (error) throw error;
+      await updateMyProfileSignatureAction(publicUrl);
       setProfile({ ...profile, signature_url: publicUrl });
       triggerToast(t('common.messages.saveSuccess'));
     } catch (err: any) {
@@ -204,15 +195,7 @@ export default function ProfileSettingsPage() {
         data: { publicUrl },
       } = supabase.storage.from('chat_media').getPublicUrl(filePath);
 
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          signature_url: publicUrl,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', profile.id);
-
-      if (error) throw error;
+      await updateMyProfileSignatureAction(publicUrl);
       setProfile({ ...profile, signature_url: publicUrl });
       triggerToast(t('common.messages.saveSuccess'));
     } catch (err: any) {
@@ -225,38 +208,16 @@ export default function ProfileSettingsPage() {
   const handleSaveProfile = async () => {
     setSaving(true);
     try {
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          full_name: profile.full_name,
-          avatar_url: profile.avatar_url,
-          department: profile.department,
-          landing_page: profile.landing_page || null,
-          theme_color: profile.theme_color,
-          signature_url: profile.signature_url,
-          quick_replies: profile.quick_replies || [],
-          resolution_templates: profile.resolution_templates || [],
-          auto_logout_minutes: profile.auto_logout_minutes ?? 0,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', profile.id);
-
-      if (error) throw error;
-      await auditService.log({
-        performer_id: profile.id,
-        action_type: 'PROFILE_UPDATE',
-        entity_type: 'PROFILE',
-        entity_id: profile.id,
-        new_data: {
-          full_name: profile.full_name,
-          department: profile.department,
-          landing_page: profile.landing_page || null,
-          avatar_url: profile.avatar_url,
-          theme_color: profile.theme_color,
-          signature_url: profile.signature_url,
-          auto_logout_minutes: profile.auto_logout_minutes ?? 0,
-        },
-        note: `Updated own profile information`,
+      await updateMyProfileSettingsAction({
+        full_name: profile.full_name,
+        avatar_url: profile.avatar_url,
+        department: profile.department,
+        landing_page: profile.landing_page || null,
+        theme_color: profile.theme_color,
+        signature_url: profile.signature_url,
+        quick_replies: profile.quick_replies || [],
+        resolution_templates: profile.resolution_templates || [],
+        auto_logout_minutes: profile.auto_logout_minutes ?? 0,
       });
       triggerToast(t('common.messages.saveSuccess'));
     } catch {
@@ -277,24 +238,13 @@ export default function ProfileSettingsPage() {
     setProfile(updatedProfile);
 
     try {
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          [key]: updatedList,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', profile.id);
-
-      if (!error) {
-        await auditService.log({
-          performer_id: profile.id,
-          action_type: 'TEMPLATE_ADD',
-          entity_type: 'PROFILE_TEMPLATE',
-          new_data: { type, text: text.trim() },
-          note: `Added new ${type === 'quick' ? 'Quick Reply' : 'Resolution Template'}`,
-        });
-        triggerToast(t('common.messages.saveSuccess'), 2000);
-      }
+      await updateMyProfileTemplatesAction({
+        type,
+        items: updatedList,
+        action: 'add',
+        detail: { type, text: text.trim() },
+      });
+      triggerToast(t('common.messages.saveSuccess'), 2000);
     } catch (err) {
       console.error('Auto-save failed:', err);
     }
@@ -309,24 +259,13 @@ export default function ProfileSettingsPage() {
     setProfile(updatedProfile);
 
     try {
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          [key]: next,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', profile.id);
-
-      if (!error) {
-        await auditService.log({
-          performer_id: profile.id,
-          action_type: 'TEMPLATE_DELETE',
-          entity_type: 'PROFILE_TEMPLATE',
-          new_data: { type, index },
-          note: `Removed ${type === 'quick' ? 'Quick Reply' : 'Resolution Template'}`,
-        });
-        triggerToast(t('common.messages.deleteSuccess'), 2000);
-      }
+      await updateMyProfileTemplatesAction({
+        type,
+        items: next,
+        action: 'remove',
+        detail: { type, index },
+      });
+      triggerToast(t('common.messages.deleteSuccess'), 2000);
     } catch (err) {
       console.error('Auto-delete failed:', err);
     }

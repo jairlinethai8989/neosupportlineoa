@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { Badge, Button, Modal, Select } from '@/components/ui';
 import { useNotificationContext } from '@/contexts/NotificationContext';
-import { auditService } from '@/lib/services/auditService';
+import { recordSystemAuditLogAction } from '@/modules/settings/actions';
 
 type AccessMode = 'read_only' | 'view_and_respond';
 
@@ -111,7 +111,7 @@ export function HospitalPortalLinkModal({
 
       setLink(json.link);
       setGeneratedUrl(json.rawUrl);
-      await auditService.log({
+      await recordSystemAuditLogAction({
         action_type: link ? 'PORTAL_LINK_ROTATE' : 'PORTAL_LINK_CREATE',
         entity_type: 'ORGANIZATION_PORTAL_LINKS',
         entity_id: String(json.link.id),

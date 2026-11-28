@@ -6,6 +6,15 @@ vi.mock('@/modules/conversations/actions', () => ({
   getInboxConversationByIdAction: vi.fn(),
 }));
 
+vi.mock('@/modules/projects/actions', () => ({
+  getCompanySettingsFallbackAction: vi.fn(),
+  getMyProfileAction: vi.fn(),
+  listDepartmentsAction: vi.fn(),
+  listOrganizationsAction: vi.fn(),
+  sendMyPresenceHeartbeatAction: vi.fn(),
+  updateMyPresenceStatusAction: vi.fn(),
+}));
+
 import { isConversationActiveLike, sortConversations, upsertConversation } from './useRealtimeInbox';
 
 function makeConversation(

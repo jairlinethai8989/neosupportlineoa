@@ -24,9 +24,12 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import {
+  deleteStaffProfileAction,
+  listStaffManagementBundleAction,
+  updateStaffPermissionsAction,
+} from '@/modules/settings/actions';
 import { useNotificationContext } from '@/contexts/NotificationContext';
-import { auditService } from '@/lib/services/auditService';
 import { useAppContext } from '@/contexts/AppContext';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import { translateStaffRole, translateStaffStatus } from '@/lib/i18n/staff';
@@ -98,52 +101,38 @@ export default function StaffManagementPage() {
 
   const fetchStaff = useCallback(async () => {
     setLoading(true);
-    const [{ data, error }, { data: membershipRows }] = await Promise.all([
-      supabase.from('profiles').select('*').order('full_name', { ascending: true }),
-      supabase.from('project_members').select('profile_id, project_id'),
-    ]);
-
-    if (error) {
-      console.error('Fetch error:', error);
-      alert(t('common.messages.fetchError') + ': ' + error.message);
-    } else {
-      setStaff(data || []);
+    try {
+      const bundle = await listStaffManagementBundleAction();
+      setStaff(bundle.staff || []);
+      setStaffProjectsMap(bundle.staffProjectsMap || {});
+      return bundle.departments || [];
+    } catch (err: any) {
+      console.error('Fetch error:', err);
+      alert(t('common.messages.fetchError') + ': ' + (err?.message || 'Error'));
+      return [];
+    } finally {
+      setLoading(false);
     }
-
-    const nextMap: Record<string, string[]> = {};
-    for (const row of membershipRows || []) {
-      if (!nextMap[row.profile_id]) nextMap[row.profile_id] = [];
-      nextMap[row.profile_id].push(row.project_id);
-    }
-    setStaffProjectsMap(nextMap);
-    setLoading(false);
   }, [t]);
 
   useEffect(() => {
     let isMounted = true;
     const fetchStaffAsync = async () => {
       if (!isMounted) return;
-      await fetchStaff();
-
-      const [{ data: depts }, projRes] = await Promise.all([
-        supabase
-          .from('departments')
-          .select('name')
-          .eq('is_active', true)
-          .eq('dept_type', 'organization')
-          .order('name'),
+      const [deptNames, projRes] = await Promise.all([
+        fetchStaff(),
         fetch('/api/projects/mine', { cache: 'no-store' })
           .then((r) => (r.ok ? r.json() : { projects: [] }))
           .catch(() => ({ projects: [] })),
       ]);
 
+      if (!isMounted) return;
       const loadedProjects =
         (projRes.projects && projRes.projects.length > 0 ? projRes.projects : contextProjects) || [];
       setAllProjects(loadedProjects);
       const defaultProj = loadedProjects.find((p: any) => p.is_default) || loadedProjects[0];
 
-      if (depts) {
-        const deptNames = depts.map((d) => d.name);
+      if (deptNames.length > 0) {
         setDepartments(deptNames);
         setForm((prev) => ({
           ...prev,
@@ -166,22 +155,9 @@ export default function StaffManagementPage() {
   const handleDeleteStaff = async (id: string, name: string) => {
     if (!confirm(t('common.messages.deleteConfirm').replace('{name}', name))) return;
 
-    const { error } = await supabase.from('profiles').delete().eq('id', id);
-    if (error) {
-      alert(t('common.messages.deleteFailed') + ': ' + error.message);
-    } else {
+    try {
+      await deleteStaffProfileAction(id, name);
       setStaff((prev) => prev.filter((s) => s.id !== id));
-
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      await auditService.log({
-        performer_id: user?.id,
-        action_type: 'STAFF_DELETE',
-        entity_type: 'PROFILE',
-        entity_id: id,
-        note: `Deleted staff member: ${name}`,
-      });
 
       addToast({
         id: `staff-del-${id}`,
@@ -189,6 +165,8 @@ export default function StaffManagementPage() {
         title: t('settingsStaff.messages.deleteSuccessTitle'),
         body: t('common.messages.deleteSuccess').replace('{name}', name),
       });
+    } catch (err: any) {
+      alert(t('common.messages.deleteFailed') + ': ' + (err?.message || 'Error'));
     }
   };
 
@@ -236,8 +214,12 @@ export default function StaffManagementPage() {
   const handleSavePermissions = async () => {
     setSubmitting(true);
     try {
-      const [{ error }, projRes] = await Promise.all([
-        supabase.from('profiles').update({ permissions }).eq('id', selectedStaff.id),
+      const [, projRes] = await Promise.all([
+        updateStaffPermissionsAction({
+          staffId: selectedStaff.id,
+          staffName: selectedStaff.full_name,
+          permissions,
+        }),
         fetch(`/api/admin/staff/${selectedStaff.id}/projects`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -245,7 +227,6 @@ export default function StaffManagementPage() {
         }),
       ]);
 
-      if (error) throw error;
       if (!projRes.ok) {
         const errBody = await projRes.json().catch(() => ({}));
         throw new Error(errBody.error || 'Failed to save project scope');
@@ -255,18 +236,6 @@ export default function StaffManagementPage() {
       setPermissionModalOpen(false);
       await fetchStaff();
       await refreshData('projects');
-
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      await auditService.log({
-        performer_id: user?.id,
-        action_type: 'STAFF_PERMISSION_UPDATE',
-        entity_type: 'PROFILE',
-        entity_id: selectedStaff.id,
-        new_data: { permissions },
-        note: `Updated permissions for ${selectedStaff.full_name}`,
-      });
 
       addToast({
         id: `staff-perm-${selectedStaff.id}`,

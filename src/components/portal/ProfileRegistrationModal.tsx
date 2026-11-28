@@ -3,7 +3,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import React, { useState, useEffect, useRef } from 'react';
 import clsx from 'clsx';
-import { supabase } from '@/lib/supabase';
 import {
   Loader2,
   ArrowRight,
@@ -11,7 +10,10 @@ import {
   Info,
 } from 'lucide-react';
 import { LiffProfile, PortalOrgOption } from '@/hooks/useLiff';
-import { registerPortalCustomerAction } from '@/app/actions/portalActions';
+import {
+  getPortalRegistrationOptionsAction,
+  registerPortalCustomerAction,
+} from '@/modules/portal/actions';
 import type { ProjectPublicConfig } from '@/types/project';
 import styles from '@/app/portal/portal.module.css';
 
@@ -63,34 +65,21 @@ export default function ProfileRegistrationModal({
             ? projectConfig.id
             : null;
 
-        let orgQuery = supabase.from('organizations').select('*').order('name');
-        if (realProjectId) {
-          orgQuery = orgQuery.eq('project_id', realProjectId);
-        }
+        const opts = await getPortalRegistrationOptionsAction({
+          projectId: realProjectId,
+        });
 
-        const [hRes, dRes, pRes] = await Promise.all([
+        const resolvedOrgs =
           projectOrganizations && projectOrganizations.length > 0
-            ? Promise.resolve({ data: projectOrganizations, error: null })
-            : orgQuery,
-          supabase
-            .from('departments')
-            .select('*')
-            .eq('dept_type', 'organization')
-            .eq('is_active', true)
-            .order('name'),
-          supabase.from('positions').select('*').order('name'),
-        ]);
+            ? projectOrganizations
+            : opts.organizations;
 
-        if (hRes.error) console.error('H-Err:', hRes.error);
-        if (dRes.error) console.error('D-Err:', dRes.error);
-        if (pRes.error) console.error('P-Err:', pRes.error);
+        setOrganizations(resolvedOrgs);
+        setDepartments(opts.departments);
+        setPositions(opts.positions);
 
-        if (hRes.data) setOrganizations(hRes.data);
-        if (dRes.data) setDepartments(dRes.data);
-        if (pRes.data) setPositions(pRes.data);
-
-        if (hRes.data?.length === 0) {
-          console.warn('Organizations table is empty for public/anon user.');
+        if (resolvedOrgs.length === 0) {
+          console.warn('Organizations table is empty for project:', realProjectId || 'all');
         }
 
         if (existingCustomer) {

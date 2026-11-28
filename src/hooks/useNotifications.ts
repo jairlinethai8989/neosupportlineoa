@@ -2,6 +2,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import {
+  getActiveInboxCountAction,
+  getNewTicketsCountAction,
+  listMyNotificationLogsAction,
+  listSlaWatchTicketsAction,
+  updateMyNotificationSettingsAction,
+} from '@/modules/notifications/actions';
 import { type StaffLocale, getStaffMessage } from '@/lib/i18n/staff';
 import { isSlaBreached, slaMinutesRemaining } from '@/lib/utils/slaUtils';
 import {
@@ -284,7 +291,7 @@ export function useNotifications(
       const next = !prev;
       localStorage.setItem('neo_notif_muted', String(next));
       if (agentId) {
-        void supabase.from('profiles').update({ notif_sound_enabled: !next }).eq('id', agentId);
+        void updateMyNotificationSettingsAction({ notif_sound_enabled: !next }).catch(() => {});
       }
       if (!next) {
         void primeAudio().then(() => announceMuteState(false)).catch(() => {});
@@ -299,7 +306,7 @@ export function useNotifications(
       localStorage.setItem(SOUND_MODE_KEY, next);
     }
     if (agentId) {
-      void supabase.from('profiles').update({ notif_sound_mode: next }).eq('id', agentId);
+      void updateMyNotificationSettingsAction({ notif_sound_mode: next }).catch(() => {});
     }
   }, [agentId]);
 
@@ -309,7 +316,7 @@ export function useNotifications(
       localStorage.setItem(SOUND_VOICE_KEY, next);
     }
     if (agentId) {
-      void supabase.from('profiles').update({ notif_sound_voice: next }).eq('id', agentId);
+      void updateMyNotificationSettingsAction({ notif_sound_voice: next }).catch(() => {});
     }
   }, [agentId]);
 
@@ -319,8 +326,7 @@ export function useNotifications(
     if (key === 'new_message') setPrefNewMessage(value);
     if (key === 'transfer') setPrefTransfer(value);
     if (key === 'sla_warning') setPrefSlaWarning(value);
-    const dbKey = `notif_event_${key}`;
-    await supabase.from('profiles').update({ [dbKey]: value }).eq('id', agentId);
+    await updateMyNotificationSettingsAction({ eventKey: key, eventValue: value });
   }, [agentId]);
 
   const testSound = useCallback(async (): Promise<SoundTestResult> => {
@@ -434,18 +440,7 @@ export function useNotifications(
     if (!agentId) return;
     const readIds = getReadIds();
     const clearBeforeMs = getClearBeforeMs();
-    const isAdmin = role === 'Administrator';
-    let query = supabase
-      .from('ticket_logs')
-      .select('*, tickets(ticket_no, subject)')
-      .order('created_at', { ascending: false })
-      .limit(30);
-
-    if (!isAdmin) {
-      query = query.or(`to_user_id.eq.${agentId},performer_id.eq.${agentId}`);
-    }
-
-    const { data } = await query;
+    const data = await listMyNotificationLogsAction().catch(() => []);
     if (!data) return;
     const notifs: AppNotification[] = data
       .filter((row) => {
@@ -467,21 +462,14 @@ export function useNotifications(
         return { id, type: 'ticket', title, body: row.tickets?.subject ?? row.note ?? '-', ticketNo: row.tickets?.ticket_no, ticketId: row.ticket_id, createdAt: row.created_at, isRead };
       });
     setLogNotifs(notifs);
-  }, [agentId, role, getClearBeforeMs, getReadIds, locale]);
+  }, [agentId, getClearBeforeMs, getReadIds, locale]);
 
   const fetchNewTicketsCount = useCallback(async () => {
     if (Array.isArray(effectiveProjectIds) && effectiveProjectIds.length === 0) {
       setNewTicketsCount(0);
       return;
     }
-    let query = supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'New');
-    if (effectiveProjectIds && effectiveProjectIds.length > 0) {
-      query = query.in('project_id', effectiveProjectIds);
-    }
-    const { count } = await query;
+    const count = await getNewTicketsCountAction(effectiveProjectIds).catch(() => null);
     if (count !== null) setNewTicketsCount(count);
   }, [effectiveProjectIds]);
 
@@ -490,30 +478,12 @@ export function useNotifications(
       setInboxCount(0);
       return;
     }
-    let query = supabase
-      .from('conversations')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'active');
-    if (effectiveProjectIds && effectiveProjectIds.length > 0) {
-      query = query.in('project_id', effectiveProjectIds);
-    }
-    const { count } = await query;
+    const count = await getActiveInboxCountAction(effectiveProjectIds).catch(() => null);
     if (count !== null) setInboxCount(count);
   }, [effectiveProjectIds]);
 
   const fetchSlaBreaches = useCallback(async () => {
-    const twoHoursFromNow = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
-    
-    // Everyone sees all SLA breaches by default (as requested)
-    const query = supabase
-      .from('tickets')
-      .select('id, ticket_no, subject, sla_due_at, status, priority')
-      .lt('sla_due_at', twoHoursFromNow)
-      .not('status', 'in', '("Resolved","Closed")')
-      .order('sla_due_at', { ascending: true })
-      .limit(20);
-
-    const { data } = await query;
+    const data = await listSlaWatchTicketsAction().catch(() => []);
     if (!data) return;
     const readIds = getReadIds();
     const warnedIds = getWarnedIds();

@@ -2,6 +2,14 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import {
+  getCompanySettingsFallbackAction,
+  getMyProfileAction,
+  listDepartmentsAction,
+  listOrganizationsAction,
+  sendMyPresenceHeartbeatAction,
+  updateMyPresenceStatusAction,
+} from '@/modules/projects/actions';
 import type { ProjectSummary } from '@/types/project';
 import type { DashboardBootstrapData } from '@/lib/server/dashboardBootstrap';
 
@@ -163,9 +171,9 @@ export function AppProvider({
     }
   }, []);
 
-  const fetchProfile = useCallback(async (userId: string) => {
-    const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
-    if (error) throw error;
+  const fetchProfile = useCallback(async (_userId: string) => {
+    void _userId;
+    const data = await getMyProfileAction();
     setUserProfile(data);
   }, []);
 
@@ -180,38 +188,21 @@ export function AppProvider({
         }
       }
     } catch {
-      // Fallback to direct query without exposing gemini_api_key
+      // Fallback to server action without exposing gemini_api_key
     }
 
-    const [settingsRes, modulesRes, issuesRes, subjectsRes] = await Promise.all([
-      supabase.from('company_settings').select('*').limit(1).maybeSingle(),
-      supabase.from('ticket_modules').select('name').eq('is_active', true),
-      supabase.from('ticket_issue_types').select('name').eq('is_active', true),
-      supabase.from('ticket_subject_types').select('name').eq('is_active', true),
-    ]);
-
-    if (settingsRes.error) throw settingsRes.error;
-
-    const raw = (settingsRes.data || {}) as Record<string, unknown>;
-    const { gemini_api_key: _geminiApiKey, ...data } = raw;
-    void _geminiApiKey;
-    data.modules = modulesRes.data?.map((d) => d.name) || [];
-    data.issue_types = issuesRes.data?.map((d) => d.name) || [];
-    data.subject_types = subjectsRes.data?.map((d) => d.name) || [];
-
+    const data = await getCompanySettingsFallbackAction();
     setCompanySettings(data as CompanySettings);
   }, []);
 
   const fetchOrganizations = useCallback(async () => {
-    const { data, error } = await supabase.from('organizations').select('*').order('name');
-    if (error) throw error;
+    const data = await listOrganizationsAction();
     setOrganizations(data || []);
     organizationsLoadedRef.current = true;
   }, []);
 
   const fetchDepartments = useCallback(async () => {
-    const { data, error } = await supabase.from('departments').select('*').order('name');
-    if (error) throw error;
+    const data = await listDepartmentsAction();
     setDepartments(data || []);
     departmentsLoadedRef.current = true;
   }, []);
@@ -295,11 +286,7 @@ export function AppProvider({
 
     if (currentUserId) {
       try {
-        const { error } = await supabase
-          .from('profiles')
-          .update({ status, last_seen: now })
-          .eq('id', currentUserId);
-        if (error) throw error;
+        await updateMyPresenceStatusAction(status);
       } catch (err) {
         console.error('Failed to update presence status in database:', err);
       }
@@ -309,10 +296,7 @@ export function AppProvider({
   const logout = useCallback(async () => {
     if (currentUserId) {
       try {
-        await supabase
-          .from('profiles')
-          .update({ status: 'Offline' })
-          .eq('id', currentUserId);
+        await updateMyPresenceStatusAction('Offline');
       } catch (err) {
         console.error('Failed to update status to Offline on logout:', err);
       }
@@ -326,12 +310,8 @@ export function AppProvider({
     if (!currentUserId) return;
 
     const sendHeartbeat = async () => {
-      const now = new Date().toISOString();
       try {
-        await supabase
-          .from('profiles')
-          .update({ last_seen: now })
-          .eq('id', currentUserId);
+        await sendMyPresenceHeartbeatAction();
       } catch (err) {
         console.error('Failed to send heartbeat in background:', err);
       }

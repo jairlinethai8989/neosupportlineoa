@@ -11,7 +11,11 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import {
+  deleteSlaRuleAction,
+  listSlaRulesAction,
+  saveSlaRulesAction,
+} from '@/modules/settings/actions';
 import { useAppContext } from '@/contexts/AppContext';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import {
@@ -44,13 +48,15 @@ export default function SLASettingsPage() {
     let isMounted = true;
 
     async function fetchRules() {
-      const { data } = await supabase
-        .from('sla_rules')
-        .select('*')
-        .order('priority', { ascending: true });
-      if (!isMounted) return;
-      setRules(data || []);
-      setLoading(false);
+      try {
+        const data = await listSlaRulesAction();
+        if (!isMounted) return;
+        setRules(data || []);
+      } catch (err) {
+        console.error('Failed to fetch SLA rules:', err);
+      } finally {
+        if (isMounted) setLoading(false);
+      }
     }
 
     fetchRules();
@@ -72,7 +78,7 @@ export default function SLASettingsPage() {
   const deleteRule = async (index: number) => {
     const ruleToDelete = rules[index];
     if (ruleToDelete.id) {
-      await supabase.from('sla_rules').delete().eq('id', ruleToDelete.id);
+      await deleteSlaRuleAction(ruleToDelete.id);
     }
     setRules(rules.filter((_, currentIndex) => currentIndex !== index));
   };
@@ -80,28 +86,13 @@ export default function SLASettingsPage() {
   const handleSave = async () => {
     setSaving(true);
     try {
-      for (const rule of rules) {
-        if (rule.id) {
-          await supabase
-            .from('sla_rules')
-            .update({
-              priority: rule.priority,
-              response_time_minutes: rule.response_time_minutes,
-              resolution_time_minutes: rule.resolution_time_minutes,
-            })
-            .eq('id', rule.id);
-        } else {
-          await supabase.from('sla_rules').insert([rule]);
-        }
-      }
-
-      const { auditService } = await import('@/lib/services/auditService');
-      await auditService.log({
-        performer_id: (await supabase.auth.getUser()).data.user?.id,
-        action_type: 'SLA_UPDATE',
-        entity_type: 'SLA',
-        new_data: { rules },
-        note: `Updated system SLA priority matrix (${rules.length} rules)`,
+      await saveSlaRulesAction({
+        rules: rules.map((r) => ({
+          id: r.id || null,
+          priority: r.priority,
+          response_time_minutes: Number(r.response_time_minutes),
+          resolution_time_minutes: Number(r.resolution_time_minutes),
+        })),
       });
 
       alert(t('settingsSla.saveSuccess'));

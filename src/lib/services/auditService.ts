@@ -1,4 +1,5 @@
-import { supabase } from '@/lib/supabase';
+import 'server-only';
+import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface AuditLogEntry {
@@ -13,10 +14,10 @@ export interface AuditLogEntry {
 
 export const auditService = {
   /**
-   * Log a system activity
+   * Log a system activity (Server-only via supabaseAdmin or injected server client)
    */
   async log(entry: AuditLogEntry, customClient?: SupabaseClient) {
-    const client = customClient || supabase;
+    const client = customClient || supabaseAdmin;
     try {
       const { data, error } = await client
         .from('system_logs')
@@ -43,7 +44,7 @@ export const auditService = {
     actionType?: string, 
     limit?: number 
   } = {}, customClient?: SupabaseClient) {
-    const client = customClient || supabase;
+    const client = customClient || supabaseAdmin;
     let query = client
       .from('system_logs')
       .select(`

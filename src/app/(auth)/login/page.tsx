@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, Eye, EyeOff, Lock, ShieldCheck, User } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { getMyLandingPageAction } from '@/modules/projects/actions';
 import { Button, Card, CardBody, Input } from '@/components/ui';
 
 export default function LoginPage() {
@@ -30,7 +31,7 @@ export default function LoginPage() {
         finalEmail = `${finalEmail}@neo.local`;
       }
 
-      const { data, error: signInError } = await supabase.auth.signInWithPassword({
+      const { error: signInError } = await supabase.auth.signInWithPassword({
         email: finalEmail,
         password,
       });
@@ -41,11 +42,7 @@ export default function LoginPage() {
       let finalRedirectTo = params.get('redirectTo') || '/';
 
       if (!params.get('redirectTo') || finalRedirectTo === '/') {
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('role, landing_page')
-          .eq('id', data.user.id)
-          .single();
+        const profile = await getMyLandingPageAction().catch(() => null);
 
         if (profile?.landing_page === 'inbox') {
           finalRedirectTo = '/inbox';
@@ -223,7 +220,7 @@ export default function LoginPage() {
                 color: 'var(--color-text-subtle)',
               }}
             >
-              Powered by NeoNetwork <span className="mono" style={{ marginLeft: '6px' }}>v3.0.0</span>
+              Powered by NeoNetwork <span className="mono" style={{ marginLeft: '6px' }}>v3.0.1</span>
             </div>
           </CardBody>
         </Card>

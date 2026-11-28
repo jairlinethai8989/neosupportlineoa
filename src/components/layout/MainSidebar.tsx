@@ -809,7 +809,7 @@ function MainSidebarComponent({ onClickLink, isCollapsed = false }: SidebarProps
               lineHeight: 1.2,
             }}
           >
-            Neo Support v3.0.0
+            Neo Support v3.0.1
           </p>
         )}
       </div>

@@ -20,9 +20,15 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import {
+  createMasterItemAction,
+  listMasterItemsAction,
+  saveGoogleSheetsUrlAction,
+  toggleMasterItemStatusAction,
+  updateMasterItemAction,
+} from '@/modules/settings/actions';
+import type { MasterTableName } from '@/modules/settings/schemas';
 import { useNotificationContext } from '@/contexts/NotificationContext';
-import { auditService } from '@/lib/services/auditService';
 import { useAppContext } from '@/contexts/AppContext';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
 import {
@@ -113,12 +119,12 @@ export default function MasterSettingsPage() {
     setGlobalSettings(ctxGlobalSettings);
   }, [ctxGlobalSettings]);
 
-  const getTableName = (tab: Tab): string => {
+  const getTableName = (tab: Tab): MasterTableName => {
     if (tab === 'departments' || tab === 'hospital_depts') return 'departments';
     if (tab === 'modules') return 'ticket_modules';
     if (tab === 'issue_types') return 'ticket_issue_types';
     if (tab === 'subject_types') return 'ticket_subject_types';
-    return tab;
+    return tab as MasterTableName;
   };
 
   const fetchData = React.useCallback(async () => {
@@ -141,8 +147,7 @@ export default function MasterSettingsPage() {
     setLoading(true);
     const table = getTableName(activeTab);
     try {
-      const { data, error } = await supabase.from(table).select('*').order('name');
-      if (error) throw error;
+      const data = await listMasterItemsAction(table);
       setItems(data || []);
     } catch (e: any) {
       console.error('Fetch error:', e);
@@ -202,12 +207,8 @@ export default function MasterSettingsPage() {
       payload.dept_type = 'organization';
     }
 
-    const { error } = await supabase.from(table).insert([payload]);
-
-    if (error) {
-      console.error('Add Error:', error);
-      alert(`${t('common.messages.saveFailed')}: ${error.message}`);
-    } else {
+    try {
+      await createMasterItemAction({ table, activeTab, payload });
       setNewItemName('');
       setNewItemAbbr('');
       setIsAdding(false);
@@ -216,25 +217,18 @@ export default function MasterSettingsPage() {
       else if (activeTab === 'departments' || activeTab === 'hospital_depts') await refreshData('departments');
       else fetchData();
 
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      await auditService.log({
-        performer_id: user?.id,
-        action_type: 'MASTER_CREATE',
-        entity_type: table.toUpperCase(),
-        new_data: payload,
-        note: `Created new ${table}: ${newItemName} (${activeTab})`,
-      });
-
       addToast({
         id: `master-add-${table}-${newItemName}`,
         type: 'ticket',
         title: t('settingsMaster.addSuccessTitle'),
         body: t('settingsMaster.addSuccessBody').replace('{name}', newItemName),
       });
+    } catch (err: any) {
+      console.error('Add Error:', err);
+      alert(`${t('common.messages.saveFailed')}: ${err?.message || 'Error'}`);
+    } finally {
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
   const handleUpdate = async (id: string) => {
@@ -250,29 +244,13 @@ export default function MasterSettingsPage() {
       updateData.group_id = editItemAbbr.trim();
     }
 
-    const { error } = await supabase.from(table).update(updateData).eq('id', id);
-
-    if (error) {
-      console.error('Update Error:', error);
-      alert(`${t('common.messages.saveFailed')}: ${error.message}`);
-    } else {
+    try {
+      await updateMasterItemAction({ table, activeTab, id, updateData });
       setEditingId(null);
 
       if (activeTab === 'organizations') await refreshData('organizations');
       else if (activeTab === 'departments' || activeTab === 'hospital_depts') await refreshData('departments');
       else fetchData();
-
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      await auditService.log({
-        performer_id: user?.id,
-        action_type: 'MASTER_UPDATE',
-        entity_type: table.toUpperCase(),
-        entity_id: id,
-        new_data: updateData,
-        note: `Updated ${table} to: ${editItemName} ${activeTab === 'organizations' ? `(${editItemAbbr})` : ''}`,
-      });
 
       addToast({
         id: `master-upd-${table}-${id}`,
@@ -280,34 +258,22 @@ export default function MasterSettingsPage() {
         title: t('settingsMaster.updateSuccessTitle'),
         body: t('settingsMaster.updateSuccessBody').replace('{name}', editItemName),
       });
+    } catch (err: any) {
+      console.error('Update Error:', err);
+      alert(`${t('common.messages.saveFailed')}: ${err?.message || 'Error'}`);
+    } finally {
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
   const toggleStatus = async (id: string, current: boolean) => {
     const table = getTableName(activeTab);
 
-    const { error } = await supabase.from(table).update({ is_active: !current }).eq('id', id);
-
-    if (error) {
-      console.error('Toggle status Error:', error);
-      alert(`${t('common.messages.saveFailed')}: ${error.message}`);
-    } else {
+    try {
+      await toggleMasterItemStatusAction({ table, id, nextActive: !current });
       if (activeTab === 'organizations') await refreshData('organizations');
       else if (activeTab === 'departments' || activeTab === 'hospital_depts') await refreshData('departments');
       else fetchData();
-
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      await auditService.log({
-        performer_id: user?.id,
-        action_type: 'MASTER_TOGGLE',
-        entity_type: table.toUpperCase(),
-        entity_id: id,
-        new_data: { is_active: !current },
-        note: `Toggled ${table} status to: ${!current ? 'Active' : 'Inactive'}`,
-      });
 
       addToast({
         id: `master-toggle-${id}`,
@@ -315,6 +281,9 @@ export default function MasterSettingsPage() {
         title: t('settingsMaster.toggleSuccessTitle'),
         body: t('settingsMaster.toggleSuccessBody'),
       });
+    } catch (err: any) {
+      console.error('Toggle status Error:', err);
+      alert(`${t('common.messages.saveFailed')}: ${err?.message || 'Error'}`);
     }
   };
 
@@ -796,17 +765,20 @@ function GoogleSheetsConfigForm({
     setSaving(true);
     setDbError(null);
     try {
-      const { error } = await supabase
-        .from('company_settings')
-        .update({ google_sheets_url: sheetsUrl })
-        .eq('id', globalSettings.id);
+      const result = await saveGoogleSheetsUrlAction({
+        settingsId: globalSettings.id,
+        googleSheetsUrl: sheetsUrl,
+      });
 
-      if (error) {
-        console.error('Save error:', error);
-        if (error.code === '42703' || error.message?.includes('column "google_sheets_url" of relation')) {
+      if (!result.ok) {
+        console.error('Save error:', result.errorMessage);
+        if (
+          result.errorCode === '42703' ||
+          result.errorMessage?.includes('column "google_sheets_url" of relation')
+        ) {
           setDbError('column_missing');
         } else {
-          alert('ไม่สามารถบันทึกได้: ' + error.message);
+          alert('ไม่สามารถบันทึกได้: ' + (result.errorMessage || 'Unknown error'));
         }
       } else {
         onSaveSuccess();
