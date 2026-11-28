@@ -5,8 +5,15 @@ import {
   shouldNotifyStaffGroupOnMessage,
 } from '@/lib/utils/lineNotifications';
 import { verifyLiffIdentity } from '@/lib/auth/verifyLiffToken';
+import {
+  readPortalSessionFromCookies,
+  writePortalSessionCookie,
+} from '@/lib/auth/portalSession';
 import { calculateSlaDeadline } from '@/lib/utils/slaUtils';
-import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
+import {
+  invalidateAllLiveCaches,
+  invalidateLiveCacheForProject,
+} from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import { resolveProjectById, resolveProjectBySlug } from '@/lib/projects/projectResolver';
 import {
@@ -44,9 +51,12 @@ export async function createPortalTicketAction(input: {
   if (!subject) throw new Error('กรุณาเลือกหัวข้อปัญหา');
   if (!description) throw new Error('กรุณาระบุรายละเอียดเพิ่มเติม');
 
-  const project = input.projectId
-    ? await resolveProjectById(input.projectId)
-    : await resolveProjectBySlug(input.projectSlug);
+  const [project, cookieSession] = await Promise.all([
+    input.projectId
+      ? resolveProjectById(input.projectId)
+      : resolveProjectBySlug(input.projectSlug),
+    readPortalSessionFromCookies(),
+  ]);
   const realProjectId = project && project.id !== 'default-env-fallback' ? project.id : null;
 
   const identity = await verifyLiffIdentity({
@@ -54,6 +64,7 @@ export async function createPortalTicketAction(input: {
     idToken: input.idToken,
     channelId: project?.line_channel_id,
     liffId: project?.line_liff_id,
+    sessionLineUserId: cookieSession?.lineUserId || null,
   });
 
   let customerQuery = supabaseAdmin
@@ -246,13 +257,17 @@ export async function sendPortalMessageAction(
   }
 
   const projectId = (ticket as { project_id?: string | null }).project_id || null;
-  const project = projectId ? await resolveProjectById(projectId) : await resolveProjectBySlug(null);
+  const [project, cookieSession] = await Promise.all([
+    projectId ? resolveProjectById(projectId) : resolveProjectBySlug(null),
+    readPortalSessionFromCookies(),
+  ]);
 
   const identity = await verifyLiffIdentity({
     lineUserId,
     idToken,
     channelId: project?.line_channel_id,
     liffId: project?.line_liff_id,
+    sessionLineUserId: cookieSession?.lineUserId || null,
   });
 
   // 2. Verify Ownership — find customer by verified line_user_id within this project
@@ -524,15 +539,19 @@ export async function getPortalTicketDetailAction(input: {
     const verifyOwnership = async (): Promise<boolean> => {
       if (!needsAuthCheck) return true;
 
-      const project = projectId
-        ? await resolveProjectById(projectId)
-        : await resolveProjectBySlug(null);
+      const [project, cookieSession] = await Promise.all([
+        projectId
+          ? resolveProjectById(projectId)
+          : resolveProjectBySlug(null),
+        readPortalSessionFromCookies(),
+      ]);
 
       const identity = await verifyLiffIdentity({
         lineUserId: input.lineUserId,
         idToken: input.idToken,
         channelId: project?.line_channel_id,
         liffId: project?.line_liff_id,
+        sessionLineUserId: cookieSession?.lineUserId || null,
       });
 
       let ownerQuery = supabaseAdmin
@@ -672,9 +691,12 @@ export async function registerPortalCustomerAction(input: {
       return { success: false, error: 'กรุณาระบุข้อมูลหน่วยงาน แผนก และตำแหน่งให้ครบถ้วน' };
     }
 
-    const project = input.projectId
-      ? await resolveProjectById(input.projectId)
-      : await resolveProjectBySlug(input.projectSlug);
+    const [project, cookieSession] = await Promise.all([
+      input.projectId
+        ? resolveProjectById(input.projectId)
+        : resolveProjectBySlug(input.projectSlug),
+      readPortalSessionFromCookies(),
+    ]);
     const realProjectId = project && project.id !== 'default-env-fallback' ? project.id : null;
 
     const identity = await verifyLiffIdentity({
@@ -682,7 +704,18 @@ export async function registerPortalCustomerAction(input: {
       idToken: input.idToken,
       channelId: project?.line_channel_id,
       liffId: project?.line_liff_id,
+      sessionLineUserId: cookieSession?.lineUserId || null,
     });
+
+    if (identity.verified) {
+      void writePortalSessionCookie({
+        lineUserId: identity.lineUserId,
+        projectId: realProjectId,
+        projectSlug: project?.slug || input.projectSlug || null,
+        displayName,
+        pictureUrl: input.pictureUrl || null,
+      });
+    }
 
     let existingQuery = supabaseAdmin
       .from('customers')
@@ -743,7 +776,7 @@ export async function registerPortalCustomerAction(input: {
       return { success: false, error: saveError.message || 'ไม่สามารถบันทึกข้อมูลผู้ใช้งานได้' };
     }
 
-    invalidateAllLiveCaches();
+    invalidateLiveCacheForProject(realProjectId);
     invalidateAllPreviewCaches();
     return { success: true, customerId: saved?.id };
   } catch (err: unknown) {
@@ -765,9 +798,12 @@ export async function syncLiffCustomerProfileAction(input: {
   pictureUrl?: string | null;
 }): Promise<{ success: boolean }> {
   try {
-    const project = input.projectId
-      ? await resolveProjectById(input.projectId)
-      : await resolveProjectBySlug(input.projectSlug);
+    const [project, cookieSession] = await Promise.all([
+      input.projectId
+        ? resolveProjectById(input.projectId)
+        : resolveProjectBySlug(input.projectSlug),
+      readPortalSessionFromCookies(),
+    ]);
     const realProjectId = project && project.id !== 'default-env-fallback' ? project.id : null;
 
     const identity = await verifyLiffIdentity({
@@ -775,7 +811,18 @@ export async function syncLiffCustomerProfileAction(input: {
       idToken: input.idToken,
       channelId: project?.line_channel_id,
       liffId: project?.line_liff_id,
+      sessionLineUserId: cookieSession?.lineUserId || null,
     });
+
+    if (identity.verified && (!cookieSession || cookieSession.lineUserId !== identity.lineUserId)) {
+      await writePortalSessionCookie({
+        lineUserId: identity.lineUserId,
+        projectId: realProjectId,
+        projectSlug: project?.slug || input.projectSlug || null,
+        displayName: input.displayName,
+        pictureUrl: input.pictureUrl || null,
+      });
+    }
 
     let existingQuery = supabaseAdmin
       .from('customers')
@@ -862,9 +909,12 @@ export async function getPortalBootstrapAction(input: {
   error?: string;
 }> {
   try {
-    const project = input.projectId
-      ? await resolveProjectById(input.projectId)
-      : await resolveProjectBySlug(input.projectSlug);
+    const [project, cookieSession] = await Promise.all([
+      input.projectId
+        ? resolveProjectById(input.projectId)
+        : resolveProjectBySlug(input.projectSlug),
+      readPortalSessionFromCookies(),
+    ]);
     const realProjectId = project && project.id !== 'default-env-fallback' ? project.id : null;
 
     const identity = await verifyLiffIdentity({
@@ -872,6 +922,7 @@ export async function getPortalBootstrapAction(input: {
       idToken: input.idToken,
       channelId: project?.line_channel_id,
       liffId: project?.line_liff_id,
+      sessionLineUserId: cookieSession?.lineUserId || null,
     });
 
     let custQuery = supabaseAdmin
@@ -895,6 +946,25 @@ export async function getPortalBootstrapAction(input: {
         pendingSurveyTicket: null,
         error: custError.message,
       };
+    }
+
+    if (
+      identity.verified &&
+      (!cookieSession ||
+        cookieSession.lineUserId !== identity.lineUserId ||
+        (customer?.id && cookieSession.customerId !== customer.id))
+    ) {
+      await writePortalSessionCookie({
+        lineUserId: identity.lineUserId,
+        customerId: (customer?.id as string | null) || null,
+        projectId: realProjectId,
+        projectSlug: project?.slug || input.projectSlug || null,
+        displayName:
+          (customer?.display_name as string | null) ||
+          cookieSession?.displayName ||
+          null,
+        pictureUrl: cookieSession?.pictureUrl || null,
+      });
     }
 
     if (!customer || !customer.organization_id || input.mode === 'customer_only') {

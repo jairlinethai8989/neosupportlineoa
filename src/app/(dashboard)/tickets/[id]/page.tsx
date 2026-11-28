@@ -27,7 +27,7 @@ import {
 } from '@/app/actions/messageActions';
 import { broadcastPortalMessageFromClient } from '@/lib/portal/realtimeBroadcastClient';
 import { compressImage } from '@/lib/utils/imageCompression';
-import { useNotificationContext } from '@/contexts/NotificationContext';
+import { useNotificationActions } from '@/contexts/NotificationContext';
 import { useAppContext } from '@/contexts/AppContext';
 import {
   getTicketDetailActionFailedToast,
@@ -183,7 +183,7 @@ function parseLatestExternalReport(summary: string | null | undefined): External
 export default function StaffTicketDetailPage() {
   const params = useParams();
   const ticketId = normalizeRouteId(params.id);
-  const { addToast } = useNotificationContext();
+  const { addToast } = useNotificationActions();
   const {
     authUserId,
     userProfile: appProfile,
@@ -548,63 +548,119 @@ export default function StaffTicketDetailPage() {
     if (!ticketId) return;
 
     try {
-      const { data: ticketData, error } = await supabase
-        .from('tickets')
-        .select(ticketDetailSelect)
-        .eq('id', ticketId)
-        .maybeSingle();
+      // Fast path: single round-trip Postgres RPC bundle (ticket + conversation + messages + logs + resolver)
+      const rpcRes = await supabase.rpc('get_ticket_detail_bundle', {
+        p_ticket_id: ticketId,
+      });
 
-      if (error) throw error;
-      if (ticketData) {
-        const normalizedTicket = ticketData as unknown as TicketDetailTicket;
+      if (!rpcRes.error && rpcRes.data) {
+        const bundle = (
+          typeof rpcRes.data === 'string' ? JSON.parse(rpcRes.data) : rpcRes.data
+        ) as {
+          ticket?: TicketDetailTicket | null;
+          conversation_id?: string | null;
+          messages?: TicketDetailMessage[];
+          logs?: TicketDetailLog[];
+          resolver_profile?: { full_name?: string; signature_url?: string | null } | null;
+        };
+
+        if (bundle.ticket) {
+          setTicket(bundle.ticket);
+          setStatus(bundle.ticket.status || '');
+          setPriority(bundle.ticket.priority || '');
+          setSelectedDept(bundle.ticket.current_department_id || '');
+          setSelectedModule(bundle.ticket.module || '');
+
+          const cid = bundle.conversation_id || null;
+          setConversationId(cid);
+          conversationIdRef.current = cid;
+          setIsChatActive(Boolean(cid));
+          setLogs(Array.isArray(bundle.logs) ? bundle.logs : []);
+          setMessages(Array.isArray(bundle.messages) ? bundle.messages : []);
+          setResolverProfile(
+            bundle.resolver_profile?.full_name
+              ? {
+                  full_name: bundle.resolver_profile.full_name,
+                  signature_url: bundle.resolver_profile.signature_url ?? null,
+                }
+              : null
+          );
+          await fetchStaticMeta();
+          return;
+        }
+      }
+
+      // Parallel fallback (eliminates 3-step serial waterfall even before SQL RPC is applied)
+      const [ticketRes, logResult, directConvRes, ticketMessagesRes] = await Promise.all([
+        supabase
+          .from('tickets')
+          .select(ticketDetailSelect)
+          .eq('id', ticketId)
+          .maybeSingle(),
+        supabase
+          .from('ticket_logs')
+          .select(ticketDetailLogSelect)
+          .eq('ticket_id', ticketId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('conversations')
+          .select('id, status')
+          .eq('current_ticket_id', ticketId)
+          .maybeSingle(),
+        supabase
+          .from('messages')
+          .select(ticketDetailMessageSelect)
+          .eq('ticket_id', ticketId)
+          .order('created_at', { ascending: true }),
+      ]);
+
+      if (ticketRes.error) throw ticketRes.error;
+      if (ticketRes.data) {
+        const normalizedTicket = ticketRes.data as unknown as TicketDetailTicket;
         setTicket(normalizedTicket);
         setStatus(normalizedTicket.status || '');
         setPriority(normalizedTicket.priority || '');
         setSelectedDept(normalizedTicket.current_department_id || '');
         setSelectedModule(normalizedTicket.module || '');
 
-        const [logResult, conversationIdResult] = await Promise.all([
-          supabase
-            .from('ticket_logs')
-            .select(ticketDetailLogSelect)
-            .eq('ticket_id', ticketId)
-            .order('created_at', { ascending: false }),
-          resolveConversationForTicket(normalizedTicket.customer_id),
-        ]);
-
         if (logResult.data) {
           setLogs(logResult.data as TicketDetailLog[]);
-
-          // Find resolver profile only when needed.
-          const resolveLog = logResult.data.find((log) => log.action_type === 'resolve');
-          if (resolveLog?.performer_id) {
-            const { data: resolver } = await supabase
-              .from('profiles')
-              .select('full_name, signature_url')
-              .eq('id', resolveLog.performer_id)
-              .single();
-            setResolverProfile(resolver || null);
-          } else {
-            setResolverProfile(null);
-          }
         }
 
-        setConversationId(conversationIdResult);
-        conversationIdRef.current = conversationIdResult;
-        setIsChatActive(Boolean(conversationIdResult));
+        const directConvId =
+          directConvRes.data && isActiveConversationStatus(directConvRes.data.status)
+            ? directConvRes.data.id
+            : null;
+        const resolveLog = (logResult.data || []).find((log) => log.action_type === 'resolve');
 
-        const messageQuery = conversationIdResult
-          ? supabase
-              .from('messages')
-              .select(ticketDetailMessageSelect)
-              .or(`ticket_id.eq.${ticketId},conversation_id.eq.${conversationIdResult}`)
-          : supabase
-              .from('messages')
-              .select(ticketDetailMessageSelect)
-              .eq('ticket_id', ticketId);
+        const [resolvedConvId, resolverRes] = await Promise.all([
+          directConvId
+            ? Promise.resolve(directConvId)
+            : resolveConversationForTicket(normalizedTicket.customer_id),
+          resolveLog?.performer_id
+            ? supabase
+                .from('profiles')
+                .select('full_name, signature_url')
+                .eq('id', resolveLog.performer_id)
+                .single()
+            : Promise.resolve({ data: null }),
+        ]);
 
-        const { data: messageData } = await messageQuery.order('created_at', { ascending: true });
-        setMessages((messageData || []) as TicketDetailMessage[]);
+        setResolverProfile(resolverRes.data || null);
+        setConversationId(resolvedConvId);
+        conversationIdRef.current = resolvedConvId;
+        setIsChatActive(Boolean(resolvedConvId));
+
+        if (resolvedConvId) {
+          const { data: messageData } = await supabase
+            .from('messages')
+            .select(ticketDetailMessageSelect)
+            .or(`ticket_id.eq.${ticketId},conversation_id.eq.${resolvedConvId}`)
+            .order('created_at', { ascending: true });
+          setMessages((messageData || []) as TicketDetailMessage[]);
+        } else {
+          setMessages((ticketMessagesRes.data || []) as TicketDetailMessage[]);
+        }
       }
 
       await fetchStaticMeta();

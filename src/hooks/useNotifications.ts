@@ -96,6 +96,7 @@ export function useNotifications(
   const logsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const slaRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const newTicketsCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inboxCountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // --- 1. Basic Audio Helpers ---
   const getAudioContext = useCallback((): AudioContext | null => {
@@ -469,7 +470,7 @@ export function useNotifications(
     let query = supabase
       .from('tickets')
       .select('id', { count: 'exact', head: true })
-      .or('status.ilike.new,status.ilike.New');
+      .eq('status', 'New');
     if (effectiveProjectIds && effectiveProjectIds.length > 0) {
       query = query.in('project_id', effectiveProjectIds);
     }
@@ -547,7 +548,8 @@ export function useNotifications(
   }, [fetchNewTicketsCount]);
 
   const scheduleFetchInboxCount = useCallback((delayMs = 800) => {
-    setTimeout(() => { void fetchInboxCount(); }, delayMs);
+    if (inboxCountTimerRef.current) clearTimeout(inboxCountTimerRef.current);
+    inboxCountTimerRef.current = setTimeout(() => { void fetchInboxCount(); }, delayMs);
   }, [fetchInboxCount]);
 
   const scheduleFetchSlaBreaches = useCallback((delayMs = 1200) => {
@@ -679,6 +681,7 @@ export function useNotifications(
       if (logsRefreshTimerRef.current) clearTimeout(logsRefreshTimerRef.current);
       if (slaRefreshTimerRef.current) clearTimeout(slaRefreshTimerRef.current);
       if (newTicketsCountTimerRef.current) clearTimeout(newTicketsCountTimerRef.current);
+      if (inboxCountTimerRef.current) clearTimeout(inboxCountTimerRef.current);
     };
   }, [agentId, role, locale]);
 

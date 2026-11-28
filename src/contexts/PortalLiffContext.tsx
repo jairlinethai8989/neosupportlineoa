@@ -12,6 +12,8 @@ import React, {
 import { usePathname } from 'next/navigation';
 import liff from '@line/liff';
 import type { ProjectPublicConfig } from '@/types/project';
+import type { PortalPublicConfigBundle } from '@/lib/server/portalConfig';
+import type { PortalSessionPayload } from '@/lib/auth/portalSession';
 
 export interface LiffProfile {
   userId: string;
@@ -175,22 +177,46 @@ export const PortalLiffContext = createContext<LiffContextValue | null>(null);
 
 export function useLiffInternal(
   explicitProjectSlug?: string | null,
-  options?: { disabled?: boolean }
+  options?: {
+    disabled?: boolean;
+    initialConfig?: PortalPublicConfigBundle | null;
+    initialSession?: PortalSessionPayload | null;
+  }
 ): LiffContextValue {
   const disabled = Boolean(options?.disabled);
+  const initialConfig = options?.initialConfig ?? null;
+  const initialSession = options?.initialSession ?? null;
   const pathname = usePathname();
-  const [isReady, setIsReady] = useState(false);
-  const [profile, setProfile] = useState<LiffProfile | null>(null);
+
+  const canUseInitialSession = Boolean(initialSession?.lineUserId);
+  const [isReady, setIsReady] = useState<boolean>(() => canUseInitialSession);
+  const [profile, setProfile] = useState<LiffProfile | null>(() =>
+    initialSession?.lineUserId
+      ? {
+          userId: initialSession.lineUserId,
+          displayName: initialSession.displayName || 'คุณลูกค้า',
+          pictureUrl: initialSession.pictureUrl || undefined,
+        }
+      : null
+  );
   const [idToken, setIdToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [projectConfig, setProjectConfig] = useState<ProjectPublicConfig | null>(null);
-  const [projectOrganizations, setProjectOrganizations] = useState<PortalOrgOption[]>([]);
-  const [projectSubjectTypes, setProjectSubjectTypes] = useState<string[]>([]);
+  const [projectConfig, setProjectConfig] = useState<ProjectPublicConfig | null>(
+    () => initialConfig?.project ?? null
+  );
+  const [projectOrganizations, setProjectOrganizations] = useState<PortalOrgOption[]>(
+    () => initialConfig?.organizations ?? []
+  );
+  const [projectSubjectTypes, setProjectSubjectTypes] = useState<string[]>(
+    () => initialConfig?.subjectTypes ?? []
+  );
   const [customerData, setCustomerData] = useState<PortalCustomerSummary | null>(null);
 
   const idTokenRef = useRef<string | null>(null);
   const loadedContextKeyRef = useRef<string | null>(null);
   const syncedKeyRef = useRef<string | null>(null);
+  const initialConfigRef = useRef<PortalPublicConfigBundle | null>(initialConfig);
+  const initialSessionRef = useRef<PortalSessionPayload | null>(initialSession);
 
   useEffect(() => {
     idTokenRef.current = idToken;
@@ -262,12 +288,35 @@ export function useLiffInternal(
       try {
         const cacheKey = slugToLoad || (ctx.ticketId ? `ticket:${ctx.ticketId}` : 'default');
         const cachedCfg = readCachedProjectConfig(cacheKey);
+        const serverCfg = initialConfigRef.current;
+        const serverCfgMatches = Boolean(
+          serverCfg?.project &&
+            (!slugToLoad || serverCfg.project.slug === slugToLoad) &&
+            !ctx.ticketId
+        );
+        const effectivePreloadedCfg = cachedCfg
+          ? cachedCfg
+          : serverCfgMatches && serverCfg
+            ? {
+                project: serverCfg.project,
+                organizations: serverCfg.organizations,
+                subjectTypes: serverCfg.subjectTypes,
+                cachedAt: Date.now(),
+              }
+            : null;
         const envDefaultLiffId = process.env.NEXT_PUBLIC_LIFF_ID?.trim() || null;
 
-        if (cachedCfg && !cancelled) {
-          setProjectConfig(cachedCfg.project);
-          setProjectOrganizations(cachedCfg.organizations);
-          setProjectSubjectTypes(cachedCfg.subjectTypes);
+        if (effectivePreloadedCfg && !cancelled) {
+          setProjectConfig(effectivePreloadedCfg.project);
+          setProjectOrganizations(effectivePreloadedCfg.organizations);
+          setProjectSubjectTypes(effectivePreloadedCfg.subjectTypes);
+          if (serverCfgMatches && !cachedCfg) {
+            writeCachedProjectConfig(cacheKey, {
+              project: effectivePreloadedCfg.project,
+              organizations: effectivePreloadedCfg.organizations,
+              subjectTypes: effectivePreloadedCfg.subjectTypes,
+            });
+          }
         } else if (!slugToLoad && envDefaultLiffId && !cancelled) {
           // Optimistically seed default project config so UI and LIFF start immediately
           setProjectConfig((prev) => prev || buildFallbackProjectConfig(envDefaultLiffId));
@@ -283,7 +332,7 @@ export function useLiffInternal(
             const res = await fetch(
               `/api/portal/project-config${queryString ? `?${queryString}` : ''}`
             );
-            if (!res.ok) return cachedCfg?.project || null;
+            if (!res.ok) return effectivePreloadedCfg?.project || null;
             const payload = (await res.json()) as {
               project?: ProjectPublicConfig;
               organizations?: PortalOrgOption[];
@@ -302,28 +351,45 @@ export function useLiffInternal(
               });
               return payload.project;
             }
-            return payload.project || cachedCfg?.project || null;
+            return payload.project || effectivePreloadedCfg?.project || null;
           } catch (cfgErr) {
             console.warn('Portal project-config fetch failed, using fallback:', cfgErr);
-            return cachedCfg?.project || null;
+            return effectivePreloadedCfg?.project || null;
           }
         };
 
         // Determine if we can start liff.init() IN PARALLEL with project-config fetch
         const optimisticLiffId =
-          cachedCfg?.project?.line_liff_id || (!slugToLoad ? envDefaultLiffId : null);
+          effectivePreloadedCfg?.project?.line_liff_id || (!slugToLoad ? envDefaultLiffId : null);
 
-        let resolvedProject: ProjectPublicConfig | null = cachedCfg?.project || null;
+        let resolvedProject: ProjectPublicConfig | null = effectivePreloadedCfg?.project || null;
         let activeLiffId = optimisticLiffId;
+
+        // Instant-boot path: when a signed portal session cookie already hydrated profile
+        // AND server/cached config matches this project, mark ready immediately (0ms)
+        // and verify/hydrate LIFF token quietly in the background.
+        const hasMatchingCookieSession = Boolean(
+          initialSessionRef.current?.lineUserId &&
+            (!slugToLoad ||
+              !initialSessionRef.current.projectSlug ||
+              initialSessionRef.current.projectSlug === slugToLoad)
+        );
+        if (hasMatchingCookieSession && optimisticLiffId && !cancelled) {
+          loadedContextKeyRef.current = desiredContextKey;
+          setIsReady(true);
+        }
 
         if (optimisticLiffId) {
           // Run project-config fetch and liff.init() in parallel!
-          // If config is freshly cached (<60s), refresh config in background without blocking LIFF readiness.
-          const isCacheVeryFresh =
-            cachedCfg && Date.now() - cachedCfg.cachedAt < 60_000;
+          // If config came fresh from Server Layout or <60s sessionStorage cache, skip blocking fetch.
+          const isConfigAlreadyFresh =
+            serverCfgMatches ||
+            Boolean(cachedCfg && Date.now() - cachedCfg.cachedAt < 60_000);
 
-          if (isCacheVeryFresh) {
-            void fetchProjectConfig();
+          if (isConfigAlreadyFresh) {
+            if (!serverCfgMatches) {
+              void fetchProjectConfig();
+            }
             await ensureLiffInitialized(optimisticLiffId);
           } else {
             const [fetchedProject] = await Promise.all([
@@ -513,8 +579,16 @@ export function useLiffInternal(
   );
 }
 
-export function PortalLiffProvider({ children }: { children: React.ReactNode }) {
-  const value = useLiffInternal();
+export function PortalLiffProvider({
+  children,
+  initialConfig = null,
+  initialSession = null,
+}: {
+  children: React.ReactNode;
+  initialConfig?: PortalPublicConfigBundle | null;
+  initialSession?: PortalSessionPayload | null;
+}) {
+  const value = useLiffInternal(undefined, { initialConfig, initialSession });
   return <PortalLiffContext.Provider value={value}>{children}</PortalLiffContext.Provider>;
 }
 

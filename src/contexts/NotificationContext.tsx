@@ -42,6 +42,32 @@ interface NotificationContextValue {
   toggleMute: () => void;
 }
 
+interface NotificationActionsContextValue {
+  markAsRead: (id: string) => void;
+  markAllRead: () => void;
+  clearNotifications: () => void;
+  dismissToast: (id: string) => void;
+  addToast: (toast: ToastNotif) => void;
+  setSoundMode: (mode: NotificationSoundMode) => void;
+  setSoundVoice: (voice: NotificationVoiceOption) => void;
+  updatePreference: (key: string, value: boolean) => void;
+  testSound: () => Promise<SoundTestResult>;
+  toggleMute: () => void;
+}
+
+const NotificationActionsContext = createContext<NotificationActionsContextValue>({
+  markAsRead: () => {},
+  markAllRead: () => {},
+  clearNotifications: () => {},
+  dismissToast: () => {},
+  addToast: () => {},
+  setSoundMode: () => {},
+  setSoundVoice: () => {},
+  updatePreference: () => {},
+  testSound: async () => ({ ok: false, code: 'NO_AUDIO_CONTEXT', detail: 'Not initialized', hint: '' }),
+  toggleMute: () => {},
+});
+
 const NotificationContext = createContext<NotificationContextValue>({
   notifications: [],
   toasts: [],
@@ -89,18 +115,52 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     effectiveProjectIds
   );
 
+  const actionsValue = React.useMemo<NotificationActionsContextValue>(() => ({
+    markAsRead: notif.markAsRead,
+    markAllRead: notif.markAllRead,
+    clearNotifications: notif.clearNotifications,
+    dismissToast: notif.dismissToast,
+    addToast: notif.addToast,
+    setSoundMode: notif.setSoundMode,
+    setSoundVoice: notif.setSoundVoice,
+    updatePreference: notif.updatePreference,
+    testSound: notif.testSound,
+    toggleMute: notif.toggleMute,
+  }), [
+    notif.markAsRead,
+    notif.markAllRead,
+    notif.clearNotifications,
+    notif.dismissToast,
+    notif.addToast,
+    notif.setSoundMode,
+    notif.setSoundVoice,
+    notif.updatePreference,
+    notif.testSound,
+    notif.toggleMute,
+  ]);
+
   const value = React.useMemo(() => ({
     ...notif,
     agentId
   }), [notif, agentId]);
 
   return (
-    <NotificationContext.Provider value={value}>
-      {children}
-    </NotificationContext.Provider>
+    <NotificationActionsContext.Provider value={actionsValue}>
+      <NotificationContext.Provider value={value}>
+        {children}
+      </NotificationContext.Provider>
+    </NotificationActionsContext.Provider>
   );
 }
 
 export function useNotificationContext() {
   return useContext(NotificationContext);
+}
+
+/**
+ * Subscribe ONLY to stable notification actions (addToast, dismissToast, etc.)
+ * without re-rendering when unread counts, toast lists, or realtime DB events change.
+ */
+export function useNotificationActions() {
+  return useContext(NotificationActionsContext);
 }

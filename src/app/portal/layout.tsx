@@ -1,13 +1,23 @@
 import React from 'react';
 import { PortalLiffProvider } from '@/contexts/PortalLiffContext';
+import { readPortalSessionFromCookies } from '@/lib/auth/portalSession';
+import { getPortalPublicConfigBundle } from '@/lib/server/portalConfig';
 
-export default function PortalLayout({
+export default async function PortalLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const [initialConfig, initialSession] = await Promise.all([
+    getPortalPublicConfigBundle().catch(() => null),
+    readPortalSessionFromCookies().catch(() => null),
+  ]);
+
   return (
-    <PortalLiffProvider>
+    <PortalLiffProvider
+      initialConfig={initialConfig}
+      initialSession={initialSession}
+    >
       <div className="portal-container">
         <header className="portal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>

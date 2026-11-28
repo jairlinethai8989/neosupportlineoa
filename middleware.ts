@@ -1,5 +1,9 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse } from 'next/server';
+import {
+  MIDDLEWARE_USER_HEADER,
+  signEdgeAuthUserId,
+} from '@/lib/auth/edgeAuthHeader';
 
 type MiddlewareRequest = Request & {
   nextUrl: { pathname: string };
@@ -56,9 +60,12 @@ export async function middleware(request: MiddlewareRequest) {
     return NextResponse.next();
   }
 
-  // 3. Setup Response & Supabase
+  // 3. Setup Response & Supabase (always strip client-supplied auth header to prevent spoofing)
+  const sanitizedHeaders = new Headers(request.headers);
+  sanitizedHeaders.delete(MIDDLEWARE_USER_HEADER);
+
   let response = NextResponse.next({
-    request: { headers: request.headers },
+    request: { headers: sanitizedHeaders },
   });
 
   const supabase = createServerClient(
@@ -74,7 +81,7 @@ export async function middleware(request: MiddlewareRequest) {
             request.cookies.set({ name, value, ...options });
           });
           response = NextResponse.next({
-            request: { headers: request.headers },
+            request: { headers: sanitizedHeaders },
           });
           cookiesToSet.forEach(({ name, value, options }) => {
             response.cookies.set({ name, value, ...options });
@@ -101,7 +108,21 @@ export async function middleware(request: MiddlewareRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  return response;
+  // Forward HMAC-signed verified user ID so Server Components skip duplicate auth.getUser() round-trip
+  try {
+    const signedUid = await signEdgeAuthUserId(user.id);
+    sanitizedHeaders.set(MIDDLEWARE_USER_HEADER, signedUid);
+    const forwardedResponse = NextResponse.next({
+      request: { headers: sanitizedHeaders },
+    });
+    // Preserve any refreshed Supabase session cookies set during getUser()
+    for (const cookie of response.cookies.getAll()) {
+      forwardedResponse.cookies.set(cookie);
+    }
+    return forwardedResponse;
+  } catch {
+    return response;
+  }
 }
 
 export const config = {

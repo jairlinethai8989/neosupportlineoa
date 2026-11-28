@@ -22,6 +22,7 @@ import {
   listTicketWorkspaceConversationsByTicketIds,
   listTicketWorkspaceTickets,
 } from '@/lib/tickets/queries';
+import type { InitialTicketsWorkspaceBootstrap } from '@/lib/server/ticketsWorkspaceBootstrap';
 import type {
   TicketWorkspaceConversation,
   TicketWorkspaceProfile,
@@ -186,7 +187,10 @@ interface TicketWorkspaceCache {
 
 let ticketWorkspaceCache: TicketWorkspaceCache | null = null;
 
-export function useTicketWorkspace(filterCustomerId: string | null) {
+export function useTicketWorkspace(
+  filterCustomerId: string | null,
+  initialWorkspace: InitialTicketsWorkspaceBootstrap | null = null
+) {
   const router = useRouter();
   const { addToast, lastDbEvent } = useNotificationContext();
   const {
@@ -197,6 +201,13 @@ export function useTicketWorkspace(filterCustomerId: string | null) {
     projectsLoaded,
   } = useAppContext();
   const projectScopeKey = `${selectedProjectId}:${effectiveProjectIds ? effectiveProjectIds.join(',') : 'all'}`;
+
+  const matchingSsrWorkspace =
+    !filterCustomerId &&
+    initialWorkspace &&
+    initialWorkspace.scopeKey === projectScopeKey
+      ? initialWorkspace
+      : null;
 
   const getOrInitializeCache = useCallback((): TicketWorkspaceCache => {
     if (!ticketWorkspaceCache || ticketWorkspaceCache.filterCustomerId !== filterCustomerId) {
@@ -228,15 +239,25 @@ export function useTicketWorkspace(filterCustomerId: string | null) {
   const initialCache = ticketWorkspaceCache && ticketWorkspaceCache.filterCustomerId === filterCustomerId ? ticketWorkspaceCache : null;
 
   const [tickets, setTickets] = useState<TicketWorkspaceTicket[]>(() => {
-    return initialCache?.ticketsByPage.get(initialCache.ticketPage) || [];
+    return (
+      initialCache?.ticketsByPage.get(initialCache.ticketPage) ||
+      matchingSsrWorkspace?.tickets ||
+      []
+    );
   });
   const [conversations, setConversations] = useState<TicketWorkspaceConversation[]>(() => {
-    return initialCache?.conversationsByPage.get(initialCache.ticketPage) || [];
+    return (
+      initialCache?.conversationsByPage.get(initialCache.ticketPage) ||
+      matchingSsrWorkspace?.conversations ||
+      []
+    );
   });
   const [loading, setLoading] = useState(() => {
-    if (!initialCache) return true;
-    return !initialCache.ticketsByPage.has(initialCache.ticketPage);
+    if (initialCache?.ticketsByPage.has(initialCache.ticketPage)) return false;
+    if (matchingSsrWorkspace) return false;
+    return true;
   });
+  const skippedInitialSsrFetchRef = useRef(Boolean(matchingSsrWorkspace));
   const [viewModeState, setViewModeState] = useState<TicketsViewMode>('board');
   const [searchTerm, setSearchTerm] = useState(() => initialCache?.searchTerm || '');
   const [debugError, setDebugError] = useState<string | null>(null);
@@ -259,8 +280,10 @@ export function useTicketWorkspace(filterCustomerId: string | null) {
   });
   const [ticketPage, setTicketPage] = useState(() => initialCache?.ticketPage || 1);
   const [hasNextTicketPage, setHasNextTicketPage] = useState(() => {
-    if (!initialCache) return false;
-    return initialCache.hasNextPageByPage.get(initialCache.ticketPage) || false;
+    if (initialCache) {
+      return initialCache.hasNextPageByPage.get(initialCache.ticketPage) || false;
+    }
+    return matchingSsrWorkspace?.hasNextPage || false;
   });
 
   const ticketCursorByPageRef = useRef<Map<number, TicketCursor>>(
@@ -534,6 +557,10 @@ export function useTicketWorkspace(filterCustomerId: string | null) {
 
   // 2. Fetch Data when filters or page changes
   useEffect(() => {
+    if (skippedInitialSsrFetchRef.current) {
+      skippedInitialSsrFetchRef.current = false;
+      return;
+    }
     // If cache already has data for this page, trigger fetch silently to revalidate in background
     const cache = getOrInitializeCache();
     const hasCache = cache.ticketsByPage.has(ticketPage);

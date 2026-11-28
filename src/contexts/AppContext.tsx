@@ -327,11 +327,6 @@ export function AppProvider({
 
     const sendHeartbeat = async () => {
       const now = new Date().toISOString();
-      
-      // Optimistically update local profile, but only if it exists. 
-      // If it doesn't exist yet, it will be loaded by fetchProfile shortly with the new DB value (or old, if race condition).
-      setUserProfile(prev => prev ? { ...prev, last_seen: now } : null);
-
       try {
         await supabase
           .from('profiles')
@@ -585,31 +580,55 @@ export function AppProvider({
     });
   }, [effectiveProjectIds, organizations]);
 
+  const contextValue = useMemo<AppContextType>(
+    () => ({
+      authUserId: currentUserId,
+      userProfile,
+      companySettings,
+      organizations,
+      scopedOrganizations,
+      departments,
+      projects,
+      projectsLoaded,
+      selectedProjectId,
+      setSelectedProjectId,
+      effectiveProjectIds,
+      activeProject,
+      initialCounts: initialBootstrap?.counts ?? null,
+      loading,
+      refreshData,
+      ensureOrganizations,
+      ensureDepartments,
+      updateStatus,
+      onlineUserIds,
+      logout,
+    }),
+    [
+      currentUserId,
+      userProfile,
+      companySettings,
+      organizations,
+      scopedOrganizations,
+      departments,
+      projects,
+      projectsLoaded,
+      selectedProjectId,
+      setSelectedProjectId,
+      effectiveProjectIds,
+      activeProject,
+      initialBootstrap?.counts,
+      loading,
+      refreshData,
+      ensureOrganizations,
+      ensureDepartments,
+      updateStatus,
+      onlineUserIds,
+      logout,
+    ]
+  );
+
   return (
-    <AppContext.Provider
-      value={{
-        authUserId: currentUserId,
-        userProfile,
-        companySettings,
-        organizations,
-        scopedOrganizations,
-        departments,
-        projects,
-        projectsLoaded,
-        selectedProjectId,
-        setSelectedProjectId,
-        effectiveProjectIds,
-        activeProject,
-        initialCounts: initialBootstrap?.counts ?? null,
-        loading,
-        refreshData,
-        ensureOrganizations,
-        ensureDepartments,
-        updateStatus,
-        onlineUserIds,
-        logout,
-      }}
-    >
+    <AppContext.Provider value={contextValue}>
       {children}
     </AppContext.Provider>
   );

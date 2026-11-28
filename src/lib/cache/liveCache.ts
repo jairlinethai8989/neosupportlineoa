@@ -68,3 +68,25 @@ export function invalidateAllLiveCaches() {
   globalCache.__liveVersion__ = (globalCache.__liveVersion__ || 1) + 1;
 }
 
+/**
+ * Granular cache invalidation scoped to a single project (plus global 'all' views),
+ * keeping other projects' cached summaries warm on multi-project workloads.
+ */
+export function invalidateLiveCacheForProject(projectId?: string | null) {
+  if (!projectId) {
+    invalidateAllLiveCaches();
+    return;
+  }
+  const needle = projectId.trim();
+  for (const key of cacheStore.keys()) {
+    if (key.includes(needle) || key.includes(':proj=all')) {
+      cacheStore.delete(key);
+    }
+  }
+  for (const key of inflightStore.keys()) {
+    if (key.includes(needle) || key.includes(':proj=all')) {
+      inflightStore.delete(key);
+    }
+  }
+}
+

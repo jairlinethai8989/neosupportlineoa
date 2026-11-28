@@ -1,16 +1,21 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { Loader2 } from 'lucide-react';
 import MainSidebar from '@/components/layout/MainSidebar';
 import { TopBar } from '@/components/layout/TopBar';
 import ToastContainer from '@/components/notifications/ToastContainer';
-import { CommandPalette } from '@/components/ui/CommandPalette';
 import { AppProvider, useAppContext } from '@/contexts/AppContext';
 import { NotificationProvider } from '@/contexts/NotificationContext';
 import { StaffLocaleProvider } from '@/contexts/StaffLocaleContext';
 import { SWRProvider } from '@/lib/swr-config';
 import type { DashboardBootstrapData } from '@/lib/server/dashboardBootstrap';
+
+const CommandPalette = dynamic(
+  () => import('@/components/ui/CommandPalette').then((m) => m.CommandPalette),
+  { ssr: false }
+);
 
 function DashboardInner({ children }: { children: React.ReactNode }) {
   const { loading: appLoading } = useAppContext();
@@ -18,6 +23,19 @@ function DashboardInner({ children }: { children: React.ReactNode }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [commandPaletteMounted, setCommandPaletteMounted] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandPaletteMounted(true);
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   if (appLoading) {
     return (
@@ -36,7 +54,9 @@ function DashboardInner({ children }: { children: React.ReactNode }) {
     <NotificationProvider>
       <div className="shell-layout">
         <ToastContainer />
-        <CommandPalette isOpen={isCommandPaletteOpen} onOpenChange={setIsCommandPaletteOpen} />
+        {commandPaletteMounted && (
+          <CommandPalette isOpen={isCommandPaletteOpen} onOpenChange={setIsCommandPaletteOpen} />
+        )}
 
         {isSidebarOpen && (
           <button
@@ -60,7 +80,10 @@ function DashboardInner({ children }: { children: React.ReactNode }) {
             setIsSidebarOpen={setIsSidebarOpen}
             isSidebarCollapsed={isSidebarCollapsed}
             setIsSidebarCollapsed={setIsSidebarCollapsed}
-            onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+            onOpenCommandPalette={() => {
+              setCommandPaletteMounted(true);
+              setIsCommandPaletteOpen(true);
+            }}
           />
 
           <main id="main-content" tabIndex={-1} className="shell-content">

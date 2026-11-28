@@ -95,10 +95,23 @@ export async function verifyLiffIdentity(input: {
   idToken?: string | null;
   channelId?: string | null;
   liffId?: string | null;
+  sessionLineUserId?: string | null;
 }): Promise<VerifiedLiffIdentity> {
   const trimmedToken = input.idToken?.trim();
   const fallbackUserId = input.lineUserId?.trim();
+  const trustedSessionUserId = input.sessionLineUserId?.trim();
   const channelId = getLineLoginChannelId(input.channelId, input.liffId);
+
+  // Fast path: trusted HTTP-only HMAC-signed portal session cookie (0ms, no LINE OAuth network hop)
+  if (
+    trustedSessionUserId &&
+    (!fallbackUserId || fallbackUserId === trustedSessionUserId)
+  ) {
+    return {
+      lineUserId: trustedSessionUserId,
+      verified: true,
+    };
+  }
 
   if (trimmedToken && channelId) {
     const cacheKey = makeCacheKey(channelId, trimmedToken);

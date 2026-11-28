@@ -1,8 +1,12 @@
 import { cache } from 'react';
 import { unstable_cache } from 'next/cache';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { createSupabaseServerClient } from '@/lib/supabase-server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import {
+  MIDDLEWARE_USER_HEADER,
+  verifyEdgeAuthUserId,
+} from '@/lib/auth/edgeAuthHeader';
 import type { ProjectSummary } from '@/types/project';
 
 export const SELECTED_PROJECT_COOKIE_KEY = 'neo_selected_project_id_v1';
@@ -146,7 +150,7 @@ export async function getDashboardBootstrapForUser(
     let ticketsCountQuery = supabaseAdmin
       .from('tickets')
       .select('id', { count: 'exact', head: true })
-      .or('status.ilike.new,status.ilike.New');
+      .eq('status', 'New');
 
     let inboxCountQuery = supabaseAdmin
       .from('conversations')
@@ -209,6 +213,15 @@ export const getRequestDashboardBootstrap = cache(
           selectedProjectCookie !== 'all' ? [selectedProjectCookie] : null,
         counts: { newTicketsCount: 0, inboxCount: 0 },
       };
+    }
+
+    // Fast path: trust HMAC-signed user ID verified by Edge Middleware (saves ~150-300ms round-trip)
+    const headerStore = await headers();
+    const middlewareUserId = await verifyEdgeAuthUserId(
+      headerStore.get(MIDDLEWARE_USER_HEADER)
+    );
+    if (middlewareUserId) {
+      return getDashboardBootstrapForUser(middlewareUserId, selectedProjectCookie);
     }
 
     const supabaseServer = await createSupabaseServerClient();

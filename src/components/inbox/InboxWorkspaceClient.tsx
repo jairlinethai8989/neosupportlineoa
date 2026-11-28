@@ -10,7 +10,7 @@ import { InboxSidebar } from '@/components/inbox/InboxSidebar';
 import { ChatWindow } from '@/components/inbox/ChatWindow';
 import { TicketSidebar } from '@/components/inbox/TicketSidebar';
 import { useStaffLocale } from '@/contexts/StaffLocaleContext';
-import { useNotificationContext } from '@/contexts/NotificationContext';
+import { useNotificationActions } from '@/contexts/NotificationContext';
 import { useRealtimeInbox } from '@/hooks/useRealtimeInbox';
 import { useInboxProfileSettings } from '@/hooks/useInboxProfileSettings';
 import {
@@ -63,7 +63,7 @@ function InboxContent({
   initialInbox: InitialInboxBootstrap | null;
 }) {
   const { locale, t } = useStaffLocale();
-  const { addToast } = useNotificationContext();
+  const { addToast } = useNotificationActions();
   const router = useRouter();
   const searchParams = useSearchParams();
   const cid = searchParams.get('cid');
