@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useNotificationContext } from '@/contexts/NotificationContext';
+import { useNotificationActions, useNotificationDbEvent } from '@/contexts/NotificationContext';
 import { useAppContext } from '@/contexts/AppContext';
 import { supabase } from '@/lib/supabase';
 import { normalizeTicketWorkspaceTicket } from '@/lib/tickets/normalizers';
@@ -192,7 +192,8 @@ export function useTicketWorkspace(
   initialWorkspace: InitialTicketsWorkspaceBootstrap | null = null
 ) {
   const router = useRouter();
-  const { addToast, lastDbEvent } = useNotificationContext();
+  const { addToast } = useNotificationActions();
+  const lastDbEvent = useNotificationDbEvent();
   const {
     userProfile: appProfile,
     companySettings: appSettings,

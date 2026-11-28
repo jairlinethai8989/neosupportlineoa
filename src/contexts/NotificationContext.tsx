@@ -68,6 +68,8 @@ const NotificationActionsContext = createContext<NotificationActionsContextValue
   toggleMute: () => {},
 });
 
+const NotificationDbEventContext = createContext<RealtimeDbEvent | null>(null);
+
 const NotificationContext = createContext<NotificationContextValue>({
   notifications: [],
   toasts: [],
@@ -146,9 +148,11 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   return (
     <NotificationActionsContext.Provider value={actionsValue}>
-      <NotificationContext.Provider value={value}>
-        {children}
-      </NotificationContext.Provider>
+      <NotificationDbEventContext.Provider value={notif.lastDbEvent}>
+        <NotificationContext.Provider value={value}>
+          {children}
+        </NotificationContext.Provider>
+      </NotificationDbEventContext.Provider>
     </NotificationActionsContext.Provider>
   );
 }
@@ -163,4 +167,12 @@ export function useNotificationContext() {
  */
 export function useNotificationActions() {
   return useContext(NotificationActionsContext);
+}
+
+/**
+ * Subscribe ONLY to the latest realtime DB event without re-rendering when
+ * unread counts, toast lists, or audio preferences change.
+ */
+export function useNotificationDbEvent() {
+  return useContext(NotificationDbEventContext);
 }

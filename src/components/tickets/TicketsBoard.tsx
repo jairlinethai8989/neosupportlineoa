@@ -1,7 +1,6 @@
 'use client';
 
-import React from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -30,6 +29,20 @@ import styles from '@/app/(dashboard)/tickets/tickets-workspace.module.css';
 // Column order in the workspace board.
 // Keep "Resolved" ("ปิดแล้ว") next to "In Progress" ("กำลังดำเนินงาน") for faster scanning.
 const WORKFLOW = ['New', 'In Progress', 'Resolved', 'Escalated', 'Fix Completed', 'Pending'] as const;
+const COLUMN_PAGE_SIZE = 10;
+const DRAG_THRESHOLD_PX = 4;
+
+const CARD_DATE_FORMATTER = new Intl.DateTimeFormat('th-TH', {
+  day: '2-digit',
+  month: '2-digit',
+  year: '2-digit',
+});
+
+const CARD_TIME_FORMATTER = new Intl.DateTimeFormat('th-TH', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
 
 const STATUS_ACCENT: Record<string, string> = {
   New: 'var(--color-primary)',
@@ -69,6 +82,216 @@ function PriorityBadge({ priority, locale }: { priority: string; locale: 'th' | 
   );
 }
 
+interface BoardTicketCardProps {
+  ticket: TicketWorkspaceTicket;
+  convId: string | undefined;
+  isClaiming: boolean;
+  isViewOnly: boolean;
+  locale: 'th' | 'en';
+  onClaim: (ticketId: string) => void;
+  t: (key: string) => string;
+}
+
+const BoardTicketCard = React.memo(function BoardTicketCard({
+  ticket,
+  convId,
+  isClaiming,
+  isViewOnly,
+  locale,
+  onClaim,
+  t,
+}: BoardTicketCardProps) {
+  const normalizedStatus = String(ticket.status || '').toLowerCase();
+  const isNew = normalizedStatus === 'new';
+  const isInProgress = normalizedStatus === 'in progress';
+  const chatHref = convId ? `/inbox?cid=${convId}&tid=${ticket.id}` : `/inbox?tid=${ticket.id}`;
+  const hospitalName = ticket.organizations?.name || t('tickets.noHospital');
+  const isClaimDisabled = isClaiming || isViewOnly;
+  const impactLevel = normalizeImpactLevel(ticket.impact_level);
+  const workgroup = getWorkgroupMeta(normalizeWorkgroupCategory(ticket.workgroup_category));
+  const isClosedStatus = normalizedStatus === 'resolved' || normalizedStatus === 'closed';
+  const ageDays =
+    getTicketAgeDays(ticket.created_at, isClosedStatus ? ticket.resolved_at : null) ?? 0;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const customer = ticket.customers as any;
+  const createdAt = ticket.created_at;
+  const createdDate = createdAt ? new Date(createdAt) : null;
+
+  return (
+    <article className={styles.ticketCard}>
+      <div className={styles.cardTopRow}>
+        <Link href={`/tickets/${ticket.id}`} className={clsx(styles.ticketNoLink, 'tabular-nums')}>
+          #{ticket.ticket_no}
+        </Link>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '4px',
+            flexWrap: 'wrap',
+            justifyContent: 'flex-end',
+          }}
+        >
+          {impactLevel === 'major' && (
+            <Badge size="sm" variant="danger">
+              {locale === 'th' ? 'เรื่องหลัก' : 'Major'}
+            </Badge>
+          )}
+          <PriorityBadge priority={ticket.priority || ''} locale={locale} />
+        </div>
+      </div>
+
+      {createdAt && createdDate && (
+        <div className={styles.cardDateRow}>
+          <span className="tabular-nums">
+            {CARD_DATE_FORMATTER.format(createdDate)} • {CARD_TIME_FORMATTER.format(createdDate)}
+          </span>
+          <span
+            className={clsx(styles.durationChip, 'tabular-nums')}
+            style={
+              !isClosedStatus && ageDays >= 3
+                ? {
+                    color: 'var(--color-danger-text, var(--color-danger))',
+                    fontWeight: 700,
+                  }
+                : undefined
+            }
+          >
+            <Clock size={11} aria-hidden="true" />
+            {!isClosedStatus && ageDays >= 1
+              ? locale === 'th'
+                ? `ค้าง ${ageDays} วัน`
+                : `${ageDays}d open`
+              : getTicketDuration(createdAt)}
+          </span>
+        </div>
+      )}
+
+      <div className={styles.cardOrg}>{hospitalName}</div>
+      <h3 className={styles.cardSubject}>{ticket.subject}</h3>
+
+      {(workgroup.id !== 'uncategorized' || ticket.impact_description) && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
+          {workgroup.id !== 'uncategorized' && (
+            <span
+              style={{
+                fontSize: '10px',
+                fontWeight: 600,
+                color: 'var(--color-text-muted)',
+                background: 'var(--color-canvas)',
+                border: '1px solid var(--color-border)',
+                borderRadius: '6px',
+                padding: '2px 6px',
+                width: 'fit-content',
+              }}
+            >
+              {locale === 'th' ? workgroup.labelTh : workgroup.labelEn}
+            </span>
+          )}
+          {ticket.impact_description && (
+            <div
+              style={{
+                fontSize: '11px',
+                lineHeight: 1.35,
+                color: 'var(--color-danger-text, var(--color-danger))',
+                background: 'color-mix(in srgb, var(--color-danger) 8%, transparent)',
+                borderLeft: '2px solid var(--color-danger)',
+                padding: '3px 6px',
+                borderRadius: '4px',
+              }}
+            >
+              <strong>{locale === 'th' ? 'ผลกระทบ: ' : 'Impact: '}</strong>
+              {ticket.impact_description}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className={styles.cardFooter}>
+        <div className={styles.cardEntities}>
+          <div className={styles.entityRow}>
+            <span className={styles.entityIcon} aria-hidden="true">
+              <User size={11} />
+            </span>
+            <span className={styles.entityName}>
+              {customer?.full_name || customer?.display_name || t('tickets.noData')}
+            </span>
+          </div>
+
+          <div className={styles.entityRow}>
+            <span className={styles.entityIcon} aria-hidden="true">
+              <UserCheck size={11} />
+            </span>
+            {ticket.assigned_agent ? (
+              <span
+                className={styles.agentPill}
+                style={{
+                  background: ticket.assigned_agent.theme_color || 'var(--color-primary-solid)',
+                }}
+              >
+                {ticket.assigned_agent.display_name}
+              </span>
+            ) : (
+              <span>{t('tickets.noData')}</span>
+            )}
+          </div>
+        </div>
+
+        <div className={styles.cardActions}>
+          {isNew && (
+            <Button
+              size="sm"
+              variant="primary"
+              iconOnly
+              disabled={isClaimDisabled}
+              onClick={() => onClaim(ticket.id)}
+              title={
+                isViewOnly
+                  ? t('tickets.viewOnlyAccess')
+                  : isClaiming
+                    ? t('tickets.claiming')
+                    : t('tickets.claimTicket')
+              }
+              aria-label={t('tickets.claimTicket')}
+            >
+              {isClaiming ? (
+                <Loader2 className="animate-spin" size={14} aria-hidden="true" />
+              ) : (
+                <Zap size={14} aria-hidden="true" />
+              )}
+            </Button>
+          )}
+
+          {!isNew &&
+            (isInProgress ||
+              (convId &&
+                !['resolved', 'closed', 'pending', 'escalated', 'fix completed'].includes(
+                  normalizedStatus
+                ))) && (
+              <Link
+                href={chatHref}
+                title={t('tickets.openInboxChat')}
+                aria-label={t('tickets.openInboxChat')}
+                className={clsx(styles.iconLinkBtn, styles.iconLinkBtnPrimary)}
+              >
+                <MessageCircle size={15} aria-hidden="true" />
+              </Link>
+            )}
+
+          <Link
+            href={`/tickets/${ticket.id}`}
+            title={t('tickets.openTicketDetails')}
+            aria-label={t('tickets.openTicketDetails')}
+            className={styles.iconLinkBtn}
+          >
+            <ExternalLink size={15} aria-hidden="true" />
+          </Link>
+        </div>
+      </div>
+    </article>
+  );
+});
+
 interface TicketsBoardProps {
   claimingId: string | null;
   filteredTickets: TicketWorkspaceTicket[];
@@ -77,7 +300,7 @@ interface TicketsBoardProps {
   isViewOnly: boolean;
 }
 
-export function TicketsBoard({
+export const TicketsBoard = React.memo(function TicketsBoard({
   claimingId,
   filteredTickets,
   getConvId,
@@ -85,68 +308,103 @@ export function TicketsBoard({
   isViewOnly,
 }: TicketsBoardProps) {
   const { locale, t } = useStaffLocale();
-  const boardRef = React.useRef<HTMLDivElement>(null);
-  const [columnPages, setColumnPages] = React.useState<Record<string, number>>({});
+  const boardRef = useRef<HTMLDivElement>(null);
+  const [columnPages, setColumnPages] = useState<Record<string, number>>({});
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
-  const isDown = React.useRef(false);
-  const startX = React.useRef(0);
-  const scrollLeft = React.useRef(0);
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     const target = e.target as HTMLElement;
-    if (target.closest('button') || target.closest('a') || target.closest('input')) {
+    if (target.closest('button, a, input, select, textarea')) {
       return;
     }
 
-    isDown.current = true;
     const board = boardRef.current;
-    if (board) {
-      board.style.cursor = 'grabbing';
-      board.style.userSelect = 'none';
-      startX.current = e.pageX - board.offsetLeft;
-      scrollLeft.current = board.scrollLeft;
-    }
-  };
+    if (!board) return;
 
-  const resetDrag = () => {
-    isDown.current = false;
-    const board = boardRef.current;
-    if (board) {
-      board.style.cursor = 'grab';
-      board.style.removeProperty('user-select');
-    }
-  };
+    dragCleanupRef.current?.();
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isDown.current) return;
-    e.preventDefault();
-    const board = boardRef.current;
-    if (board) {
-      const x = e.pageX - board.offsetLeft;
-      const walk = (x - startX.current) * 1.5;
-      board.scrollLeft = scrollLeft.current - walk;
+    const startClientX = e.clientX;
+    const startScrollLeft = board.scrollLeft;
+    let hasDragged = false;
+    let pendingScrollLeft: number | null = null;
+    let rafId: number | null = null;
+
+    const flushScroll = () => {
+      rafId = null;
+      if (pendingScrollLeft !== null && boardRef.current) {
+        boardRef.current.scrollLeft = pendingScrollLeft;
+      }
+    };
+
+    const onWindowMouseMove = (moveEvent: MouseEvent) => {
+      const dx = moveEvent.clientX - startClientX;
+      if (!hasDragged) {
+        if (Math.abs(dx) < DRAG_THRESHOLD_PX) return;
+        hasDragged = true;
+        board.setAttribute('data-dragging', 'true');
+      }
+      pendingScrollLeft = startScrollLeft - dx * 1.5;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushScroll);
+      }
+    };
+
+    const stopDrag = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (hasDragged) {
+        board.removeAttribute('data-dragging');
+      }
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', stopDrag);
+      window.removeEventListener('blur', stopDrag);
+      dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current = stopDrag;
+    window.addEventListener('mousemove', onWindowMouseMove, { passive: true });
+    window.addEventListener('mouseup', stopDrag);
+    window.addEventListener('blur', stopDrag);
+  }, []);
+
+  const ticketsByColumn = useMemo(() => {
+    const grouped = new Map<string, TicketWorkspaceTicket[]>();
+    for (const columnId of WORKFLOW) {
+      grouped.set(columnId.toLowerCase(), []);
     }
-  };
+    for (const ticket of filteredTickets) {
+      const key = String(ticket.status || '').toLowerCase();
+      const bucket = grouped.get(key);
+      if (bucket) {
+        bucket.push(ticket);
+      }
+    }
+    return grouped;
+  }, [filteredTickets]);
 
   return (
     <div
       ref={boardRef}
       className={clsx(styles.boardContainer, 'custom-scrollbar')}
       onMouseDown={handleMouseDown}
-      onMouseLeave={resetDrag}
-      onMouseUp={resetDrag}
-      onMouseMove={handleMouseMove}
     >
       <div className={styles.boardColumnsWrap}>
         {WORKFLOW.map((columnId) => {
-          const columnTickets = filteredTickets.filter(
-            (ticket) => (ticket.status || '').toLowerCase() === columnId.toLowerCase()
-          );
+          const columnTickets = ticketsByColumn.get(columnId.toLowerCase()) || [];
           const accent = STATUS_ACCENT[columnId] || 'var(--color-text-muted)';
 
-          const COLUMN_PAGE_SIZE = 10;
-          const currentPage = columnPages[columnId] || 1;
-          const totalPages = Math.ceil(columnTickets.length / COLUMN_PAGE_SIZE);
+          const totalPages = Math.max(1, Math.ceil(columnTickets.length / COLUMN_PAGE_SIZE));
+          const currentPage = Math.min(columnPages[columnId] || 1, totalPages);
 
           const paginatedTickets = columnTickets.slice(
             (currentPage - 1) * COLUMN_PAGE_SIZE,
@@ -212,219 +470,18 @@ export function TicketsBoard({
               </div>
 
               <div className={clsx(styles.boardCardsWrap, 'column-scroll-container')}>
-                <AnimatePresence mode="popLayout">
-                  {paginatedTickets.map((ticket) => {
-                    const convId = getConvId(ticket);
-                    const normalizedStatus = String(ticket.status || '').toLowerCase();
-                    const isNew = normalizedStatus === 'new';
-                    const isInProgress = normalizedStatus === 'in progress';
-                    const chatHref = convId
-                      ? `/inbox?cid=${convId}&tid=${ticket.id}`
-                      : `/inbox?tid=${ticket.id}`;
-                    const hospitalName = ticket.organizations?.name || t('tickets.noHospital');
-                    const isClaiming = claimingId === ticket.id;
-                    const isClaimDisabled = isClaiming || isViewOnly;
-                    const impactLevel = normalizeImpactLevel(ticket.impact_level);
-                    const workgroup = getWorkgroupMeta(normalizeWorkgroupCategory(ticket.workgroup_category));
-                    const isClosedStatus = normalizedStatus === 'resolved' || normalizedStatus === 'closed';
-                    const ageDays =
-                      getTicketAgeDays(ticket.created_at, isClosedStatus ? ticket.resolved_at : null) ??
-                      0;
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    const customer = ticket.customers as any;
-
-                    return (
-                      <motion.article
-                        key={ticket.id}
-                        layout
-                        initial={{ opacity: 0, y: 12 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, transition: { duration: 0.15 } }}
-                        className={styles.ticketCard}
-                      >
-                        <div className={styles.cardTopRow}>
-                          <Link
-                            href={`/tickets/${ticket.id}`}
-                            className={clsx(styles.ticketNoLink, 'tabular-nums')}
-                          >
-                            #{ticket.ticket_no}
-                          </Link>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                            {impactLevel === 'major' && (
-                              <Badge size="sm" variant="danger">
-                                {locale === 'th' ? 'เรื่องหลัก' : 'Major'}
-                              </Badge>
-                            )}
-                            <PriorityBadge priority={ticket.priority || ''} locale={locale} />
-                          </div>
-                        </div>
-
-                        {ticket.created_at && (
-                          <div className={styles.cardDateRow}>
-                            <span className="tabular-nums">
-                              {new Date(ticket.created_at).toLocaleDateString('th-TH', {
-                                day: '2-digit',
-                                month: '2-digit',
-                                year: '2-digit',
-                              })}{' '}
-                              •{' '}
-                              {new Date(ticket.created_at).toLocaleTimeString('th-TH', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                hour12: false,
-                              })}
-                            </span>
-                            <span
-                              className={clsx(styles.durationChip, 'tabular-nums')}
-                              style={
-                                !isClosedStatus && ageDays >= 3
-                                  ? {
-                                      color: 'var(--color-danger-text, var(--color-danger))',
-                                      fontWeight: 700,
-                                    }
-                                  : undefined
-                              }
-                            >
-                              <Clock size={11} aria-hidden="true" />
-                              {!isClosedStatus && ageDays >= 1
-                                ? locale === 'th'
-                                  ? `ค้าง ${ageDays} วัน`
-                                  : `${ageDays}d open`
-                                : getTicketDuration(ticket.created_at)}
-                            </span>
-                          </div>
-                        )}
-
-                        <div className={styles.cardOrg}>{hospitalName}</div>
-                        <h3 className={styles.cardSubject}>{ticket.subject}</h3>
-
-                        {(workgroup.id !== 'uncategorized' || ticket.impact_description) && (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
-                            {workgroup.id !== 'uncategorized' && (
-                              <span
-                                style={{
-                                  fontSize: '10px',
-                                  fontWeight: 600,
-                                  color: 'var(--color-text-muted)',
-                                  background: 'var(--color-canvas)',
-                                  border: '1px solid var(--color-border)',
-                                  borderRadius: '6px',
-                                  padding: '2px 6px',
-                                  width: 'fit-content',
-                                }}
-                              >
-                                {locale === 'th' ? workgroup.labelTh : workgroup.labelEn}
-                              </span>
-                            )}
-                            {ticket.impact_description && (
-                              <div
-                                style={{
-                                  fontSize: '11px',
-                                  lineHeight: 1.35,
-                                  color: 'var(--color-danger-text, var(--color-danger))',
-                                  background: 'color-mix(in srgb, var(--color-danger) 8%, transparent)',
-                                  borderLeft: '2px solid var(--color-danger)',
-                                  padding: '3px 6px',
-                                  borderRadius: '4px',
-                                }}
-                              >
-                                <strong>{locale === 'th' ? 'ผลกระทบ: ' : 'Impact: '}</strong>
-                                {ticket.impact_description}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        <div className={styles.cardFooter}>
-                          <div className={styles.cardEntities}>
-                            <div className={styles.entityRow}>
-                              <span className={styles.entityIcon} aria-hidden="true">
-                                <User size={11} />
-                              </span>
-                              <span className={styles.entityName}>
-                                {customer?.full_name || customer?.display_name || t('tickets.noData')}
-                              </span>
-                            </div>
-
-                            <div className={styles.entityRow}>
-                              <span className={styles.entityIcon} aria-hidden="true">
-                                <UserCheck size={11} />
-                              </span>
-                              {ticket.assigned_agent ? (
-                                <span
-                                  className={styles.agentPill}
-                                  style={{
-                                    background:
-                                      ticket.assigned_agent.theme_color || 'var(--color-primary-solid)',
-                                  }}
-                                >
-                                  {ticket.assigned_agent.display_name}
-                                </span>
-                              ) : (
-                                <span>{t('tickets.noData')}</span>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className={styles.cardActions}>
-                            {isNew && (
-                              <Button
-                                size="sm"
-                                variant="primary"
-                                iconOnly
-                                disabled={isClaimDisabled}
-                                onClick={() => handleClaim(ticket.id)}
-                                title={
-                                  isViewOnly
-                                    ? t('tickets.viewOnlyAccess')
-                                    : isClaiming
-                                      ? t('tickets.claiming')
-                                      : t('tickets.claimTicket')
-                                }
-                                aria-label={t('tickets.claimTicket')}
-                              >
-                                {isClaiming ? (
-                                  <Loader2 className="animate-spin" size={14} aria-hidden="true" />
-                                ) : (
-                                  <Zap size={14} aria-hidden="true" />
-                                )}
-                              </Button>
-                            )}
-
-                            {!isNew &&
-                              (isInProgress ||
-                                (convId &&
-                                  ![
-                                    'resolved',
-                                    'closed',
-                                    'pending',
-                                    'escalated',
-                                    'fix completed',
-                                  ].includes(normalizedStatus))) && (
-                                <Link
-                                  href={chatHref}
-                                  title={t('tickets.openInboxChat')}
-                                  aria-label={t('tickets.openInboxChat')}
-                                  className={clsx(styles.iconLinkBtn, styles.iconLinkBtnPrimary)}
-                                >
-                                  <MessageCircle size={15} aria-hidden="true" />
-                                </Link>
-                              )}
-
-                            <Link
-                              href={`/tickets/${ticket.id}`}
-                              title={t('tickets.openTicketDetails')}
-                              aria-label={t('tickets.openTicketDetails')}
-                              className={styles.iconLinkBtn}
-                            >
-                              <ExternalLink size={15} aria-hidden="true" />
-                            </Link>
-                          </div>
-                        </div>
-                      </motion.article>
-                    );
-                  })}
-                </AnimatePresence>
+                {paginatedTickets.map((ticket) => (
+                  <BoardTicketCard
+                    key={ticket.id}
+                    ticket={ticket}
+                    convId={getConvId(ticket)}
+                    isClaiming={claimingId === ticket.id}
+                    isViewOnly={isViewOnly}
+                    locale={locale}
+                    onClaim={handleClaim}
+                    t={t}
+                  />
+                ))}
 
                 {columnTickets.length === 0 && (
                   <div className={styles.emptyColumn}>{t('tickets.emptyColumn')}</div>
@@ -436,4 +493,4 @@ export function TicketsBoard({
       </div>
     </div>
   );
-}
+});

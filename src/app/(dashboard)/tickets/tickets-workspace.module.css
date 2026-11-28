@@ -211,6 +211,11 @@
   cursor: grab;
 }
 
+.boardContainer[data-dragging='true'] {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .boardColumnsWrap {
   display: flex;
   gap: var(--space-4);
@@ -228,6 +233,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   overflow: hidden;
+  contain: layout style;
 }
 
 .boardColumnHeader {
@@ -304,6 +310,9 @@
   flex-direction: column;
   gap: var(--space-2);
   transition: var(--transition-colors);
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 190px;
 }
 
 .ticketCard:hover {
