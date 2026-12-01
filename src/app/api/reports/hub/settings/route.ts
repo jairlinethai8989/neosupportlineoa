@@ -48,8 +48,8 @@ export async function GET() {
       groups: (groups || []).filter((g) => g.is_active),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to load settings';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[reports/hub/settings GET]', error);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดการตั้งค่ารายงานได้' }, { status: 500 });
   }
 }
 
@@ -63,7 +63,7 @@ export async function PUT(req: Request) {
     await saveReportBroadcastSettings(settings);
     return NextResponse.json({ success: true, settings });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to save settings';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[reports/hub/settings PUT]', error);
+    return NextResponse.json({ error: 'ไม่สามารถบันทึกการตั้งค่ารายงานได้' }, { status: 500 });
   }
 }

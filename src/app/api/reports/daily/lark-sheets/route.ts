@@ -233,8 +233,7 @@ export async function POST(req: Request) {
       details: result,
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Internal server error';
     console.error('[Lark Sheets API Route Error]:', error);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'ไม่สามารถส่งออกข้อมูลไปยัง Lark Sheets ได้' }, { status: 500 });
   }
 }

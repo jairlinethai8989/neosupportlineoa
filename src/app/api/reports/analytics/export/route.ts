@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
-import * as XLSX from 'xlsx';
+import writeXlsxFile from 'write-excel-file/node';
 import { createSupabaseServerClient } from '@/lib/supabase-server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { recordsToSheetData } from '@/lib/utils/xlsxData';
 
 export const runtime = 'nodejs';
 
@@ -46,10 +47,8 @@ export async function GET(req: Request) {
       Created: ticket.created_at ? new Date(ticket.created_at).toLocaleDateString('th-TH') : '',
     }));
 
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Analytics Report');
-    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    const sheetData = recordsToSheetData(rows, ['No.', 'Subject', 'Status', 'Priority', 'Created']);
+    const buffer = await writeXlsxFile(sheetData, { sheet: 'Analytics Report' }).toBuffer();
 
     return new NextResponse(buffer as unknown as BodyInit, {
       headers: {
@@ -59,7 +58,7 @@ export async function GET(req: Request) {
       },
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[reports/analytics/export]', error);
+    return NextResponse.json({ error: 'ไม่สามารถสร้างไฟล์รายงาน Excel ได้' }, { status: 500 });
   }
 }

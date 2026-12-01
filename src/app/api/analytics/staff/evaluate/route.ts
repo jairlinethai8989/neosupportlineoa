@@ -235,12 +235,11 @@ ${recentLogsText}
 
   } catch (error: unknown) {
     console.error('Error in staff evaluation endpoint:', error);
-    const message = error instanceof Error ? error.message : 'Internal server error';
 
     return NextResponse.json({
       ...fallbackEvaluation,
       isSimulated: true,
-      errorMsg: message
+      errorMsg: 'ไม่สามารถเชื่อมต่อบริการประเมิน AI ได้ในขณะนี้ (แสดงผลจำลอง)',
     });
   }
 }

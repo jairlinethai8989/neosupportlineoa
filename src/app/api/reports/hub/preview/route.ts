@@ -138,7 +138,7 @@ export async function GET(req: Request) {
     }
     return NextResponse.json(summary, { headers });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[reports/hub/preview]', error);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดสรุปรายงานได้' }, { status: 500 });
   }
 }

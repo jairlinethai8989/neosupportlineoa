@@ -42,10 +42,9 @@ export async function POST(req: Request) {
     });
   } catch (error: unknown) {
     console.error('LINE Messaging API Push Error:', error);
-    const errorMessage = error instanceof Error ? error.message : 'Internal Server Error';
-    return NextResponse.json({
-      error: 'Failed to send message via LINE',
-      details: errorMessage,
-    }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Failed to send message via LINE' },
+      { status: 500 }
+    );
   }
 }

@@ -73,7 +73,7 @@ export async function PUT(
 
     return NextResponse.json({ success: true, projectIds });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to update staff projects';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[admin/staff/projects]', err);
+    return NextResponse.json({ error: 'ไม่สามารถอัปเดตสิทธิ์โครงการของพนักงานได้' }, { status: 500 });
   }
 }

@@ -51,7 +51,8 @@ export async function GET() {
     ]);
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error('[admin/projects GET]', error);
+      return NextResponse.json({ error: 'ไม่สามารถโหลดข้อมูลโครงการได้' }, { status: 500 });
     }
 
     const membersByProject = new Map<string, Array<{ profile_id: string; project_role: string }>>();
@@ -84,8 +85,8 @@ export async function GET() {
 
     return NextResponse.json({ projects: sanitized });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load projects';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[admin/projects GET]', err);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดข้อมูลโครงการได้' }, { status: 500 });
   }
 }
 
@@ -151,7 +152,12 @@ export async function POST(req: Request) {
       .single();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
+      console.error('[admin/projects POST]', error);
+      const isDuplicate = error.code === '23505';
+      return NextResponse.json(
+        { error: isDuplicate ? 'รหัสย่อหรือ Slug นี้ถูกใช้งานแล้ว' : 'ไม่สามารถสร้างโครงการได้' },
+        { status: 400 }
+      );
     }
 
     // Auto-add creator admin into project_members as lead
@@ -165,8 +171,8 @@ export async function POST(req: Request) {
     invalidateAllProjectCaches(created.id);
     return NextResponse.json({ success: true, project: created });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to create project';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[admin/projects POST]', err);
+    return NextResponse.json({ error: 'ไม่สามารถสร้างโครงการได้' }, { status: 500 });
   }
 }
 
@@ -227,13 +233,18 @@ export async function PATCH(req: Request) {
       .single();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
+      console.error('[admin/projects PATCH]', error);
+      const isDuplicate = error.code === '23505';
+      return NextResponse.json(
+        { error: isDuplicate ? 'รหัสย่อหรือ Slug นี้ถูกใช้งานแล้ว' : 'ไม่สามารถอัปเดตโครงการได้' },
+        { status: 400 }
+      );
     }
 
     invalidateAllProjectCaches(id);
     return NextResponse.json({ success: true, project: updated });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to update project';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[admin/projects PATCH]', err);
+    return NextResponse.json({ error: 'ไม่สามารถอัปเดตโครงการได้' }, { status: 500 });
   }
 }

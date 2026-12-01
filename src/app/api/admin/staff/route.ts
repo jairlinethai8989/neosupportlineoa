@@ -125,7 +125,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ success: true, user: newUser.user });
   } catch (err: unknown) {
     console.error('Staff creation error:', err);
-    const message = err instanceof Error ? err.message : 'Internal server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'ไม่สามารถสร้างบัญชีพนักงานได้' }, { status: 500 });
   }
 }

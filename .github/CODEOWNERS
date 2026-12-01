@@ -1,0 +1,10 @@
+# Code Ownership & Mandatory Independent Review (IP-MS-15 5.4 Git Control)
+# Update team handles below to match your GitHub organization/collaborators.
+# Combined with GitHub Branch Protection on `main`, every PR requires >= 1 approval.
+
+* @jairlinethai8989
+/.github/ @jairlinethai8989
+/supabase/migrations/ @jairlinethai8989
+/middleware.ts @jairlinethai8989
+/src/lib/security/ @jairlinethai8989
+/src/modules/auth/ @jairlinethai8989

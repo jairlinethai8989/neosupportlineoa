@@ -1,4 +1,6 @@
-// XLSX is loaded dynamically only when needed to optimize bundle size
+import { recordsToSheetData } from '@/lib/utils/xlsxData';
+
+// write-excel-file/browser is loaded dynamically only when needed to optimize bundle size
 type PdfModules = {
   jsPDF: (typeof import('jspdf'))['jsPDF'];
   autoTable: typeof import('jspdf-autotable')['default'];
@@ -53,11 +55,11 @@ export const exportToExcel = async <T extends ExportRow>(data: T[], fileName: st
     return;
   }
   try {
-    const XLSX = await import('xlsx');
-    const worksheet = XLSX.utils.json_to_sheet(data);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Report');
-    XLSX.writeFile(workbook, `${fileName}_${new Date().getTime()}.xlsx`);
+    const { default: writeXlsxFile } = await import('write-excel-file/browser');
+    const sheetData = recordsToSheetData(data);
+    await writeXlsxFile(sheetData, { sheet: 'Report' }).toFile(
+      `${fileName}_${new Date().getTime()}.xlsx`
+    );
   } catch (err) {
     console.error('Excel Export Error:', err);
     alert('Excel Export failed. Please check browser permissions.');

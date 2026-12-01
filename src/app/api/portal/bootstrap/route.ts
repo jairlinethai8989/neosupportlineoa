@@ -21,7 +21,7 @@ export async function POST(req: Request) {
       headers: { 'Cache-Control': 'no-store' },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load portal data';
+    console.error('[portal/bootstrap]', err);
     return NextResponse.json(
       {
         customer: null,
@@ -30,7 +30,7 @@ export async function POST(req: Request) {
         totalHistory: 0,
         orgActiveCount: 0,
         pendingSurveyTicket: null,
-        error: message,
+        error: 'ไม่สามารถโหลดข้อมูลพอร์ทัลได้',
       },
       { status: 500, headers: { 'Cache-Control': 'no-store' } }
     );

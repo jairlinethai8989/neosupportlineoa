@@ -290,13 +290,12 @@ ${hospitalDetailsText}
 
   } catch (error: unknown) {
     console.error('Error calling Gemini endpoint:', error);
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    
+
     // Return gracefully a fallback mock response with error flag so the UI doesn't crash
     return NextResponse.json({
       ...fallbackInsights,
       isSimulated: true,
-      errorMsg: message
+      errorMsg: 'ไม่สามารถเชื่อมต่อบริการสรุป AI ได้ในขณะนี้ (แสดงผลจำลอง)',
     });
   }
 }

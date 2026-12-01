@@ -22,7 +22,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json(bundle, { headers: CACHE_HEADERS });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load project config';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[portal/project-config]', err);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดการตั้งค่าโครงการได้' }, { status: 500 });
   }
 }

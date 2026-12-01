@@ -23,7 +23,7 @@ export async function POST(
       headers: { 'Cache-Control': 'no-store' },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load ticket detail';
+    console.error('[portal/tickets/[id]]', err);
     return NextResponse.json(
       {
         ticket: null,
@@ -31,7 +31,7 @@ export async function POST(
         messages: [],
         logs: [],
         survey: { responded: false, value: 0, hasSurveyRecord: false },
-        error: message,
+        error: 'ไม่สามารถโหลดรายละเอียดใบงานได้',
       },
       { status: 500, headers: { 'Cache-Control': 'no-store' } }
     );

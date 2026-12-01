@@ -78,13 +78,14 @@ export async function GET(
             'ยังไม่ได้สร้างตาราง organization_portal_links กรุณารันไฟล์ supabase/hospital_portal_phase1_v2.2.sql ใน Supabase SQL Editor ก่อนใช้งาน',
         });
       }
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error('[portal-link GET]', error);
+      return NextResponse.json({ error: 'ไม่สามารถโหลดข้อมูลลิงก์พอร์ทัลได้' }, { status: 500 });
     }
 
     return NextResponse.json({ link: data || null, migrationRequired: false });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load portal link';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[portal-link GET]', err);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดข้อมูลลิงก์พอร์ทัลได้' }, { status: 500 });
   }
 }
 
@@ -177,8 +178,8 @@ export async function POST(
       organizationName: org.name,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to generate portal link';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[portal-link POST]', err);
+    return NextResponse.json({ error: 'ไม่สามารถสร้างลิงก์พอร์ทัลได้' }, { status: 500 });
   }
 }
 
@@ -224,7 +225,8 @@ export async function PATCH(
       .maybeSingle();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error('[portal-link PATCH]', error);
+      return NextResponse.json({ error: 'ไม่สามารถอัปเดตลิงก์พอร์ทัลได้' }, { status: 500 });
     }
     if (!updated) {
       return NextResponse.json({ error: 'Portal link not found' }, { status: 404 });
@@ -232,7 +234,7 @@ export async function PATCH(
 
     return NextResponse.json({ link: updated });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to update portal link';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[portal-link PATCH]', err);
+    return NextResponse.json({ error: 'ไม่สามารถอัปเดตลิงก์พอร์ทัลได้' }, { status: 500 });
   }
 }

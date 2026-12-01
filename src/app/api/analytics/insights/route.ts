@@ -327,8 +327,8 @@ ${topStaffText || 'ไม่มีข้อมูล'}
       aiReport
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error in insights analytics API:', error);
-    return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });
+    return NextResponse.json({ error: 'ไม่สามารถประมวลผลข้อมูลวิเคราะห์ได้' }, { status: 500 });
   }
 }
