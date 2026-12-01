@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
-import * as XLSX from 'xlsx';
+import writeXlsxFile from 'write-excel-file/node';
 import { createSupabaseServerClient } from '@/lib/supabase-server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getTicketSubjectOnly } from '@/lib/reports/subject';
+import { recordsToSheetData } from '@/lib/utils/xlsxData';
 
 export const runtime = 'nodejs';
 
@@ -132,10 +133,23 @@ export async function GET(req: Request) {
     if (error) throw new Error(error.message);
 
     const rows = ((data || []) as RawTicket[]).map(normalizeExportRow);
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Daily Report');
-    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    const sheetData = recordsToSheetData(rows, [
+      'Status',
+      'Date',
+      'Organization',
+      'Customer',
+      'Subject',
+      'Additional Details',
+      'Resolution',
+      'Assignee',
+      'Source',
+      'Module',
+      'Type',
+      'Created Time',
+      'Resolved Time',
+      'Time Used',
+    ]);
+    const buffer = await writeXlsxFile(sheetData, { sheet: 'Daily Report' }).toBuffer();
     const fileName = `Daily_Issues_${start === end ? start : `${start}_to_${end}`}.xlsx`;
 
     return new NextResponse(buffer as unknown as BodyInit, {
@@ -146,7 +160,7 @@ export async function GET(req: Request) {
       },
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[reports/daily/export]', error);
+    return NextResponse.json({ error: 'ไม่สามารถสร้างไฟล์รายงานประจำวันได้' }, { status: 500 });
   }
 }

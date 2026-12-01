@@ -71,7 +71,7 @@ export async function GET(req: Request) {
       },
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[dashboard/summary GET]', error);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดข้อมูลสรุปแดชบอร์ดได้' }, { status: 500 });
   }
 }

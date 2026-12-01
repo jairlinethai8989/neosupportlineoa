@@ -47,7 +47,8 @@ export async function GET() {
       .maybeSingle();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error('[admin/settings/gemini GET]', error);
+      return NextResponse.json({ error: 'ไม่สามารถโหลดการตั้งค่า AI ได้' }, { status: 500 });
     }
 
     const key = (data as { id?: number; gemini_api_key?: string | null } | null)?.gemini_api_key || '';
@@ -57,8 +58,8 @@ export async function GET() {
       maskedKey: maskApiKey(key),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load Gemini settings';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[admin/settings/gemini GET]', err);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดการตั้งค่า AI ได้' }, { status: 500 });
   }
 }
 
@@ -158,7 +159,8 @@ export async function POST(req: Request) {
       .eq('id', row.id);
 
     if (updateErr) {
-      return NextResponse.json({ error: updateErr.message }, { status: 500 });
+      console.error('[admin/settings/gemini POST]', updateErr);
+      return NextResponse.json({ error: 'ไม่สามารถบันทึกการตั้งค่า AI ได้' }, { status: 500 });
     }
 
     return NextResponse.json({
@@ -167,7 +169,7 @@ export async function POST(req: Request) {
       maskedKey: maskApiKey(nextKey),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to process Gemini settings';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[admin/settings/gemini POST]', err);
+    return NextResponse.json({ error: 'ไม่สามารถบันทึกการตั้งค่า AI ได้' }, { status: 500 });
   }
 }

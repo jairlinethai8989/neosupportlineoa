@@ -20,7 +20,7 @@ export async function GET() {
       projectIds: scope.projectIds,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load user projects';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[projects/mine]', err);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดรายชื่อโครงการได้' }, { status: 500 });
   }
 }

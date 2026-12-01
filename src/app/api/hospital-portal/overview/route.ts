@@ -169,15 +169,17 @@ export async function POST(req: Request) {
         .order('created_at', { ascending: false })
         .limit(500);
       if (legacyRes.error) {
+        console.error('[hospital-portal/overview legacy]', legacyRes.error);
         return NextResponse.json(
-          { error: legacyRes.error.message || 'ไม่สามารถโหลดรายการใบงานได้' },
+          { error: 'ไม่สามารถโหลดรายการใบงานได้' },
           { status: 500 }
         );
       }
       rawTickets = (legacyRes.data || []) as unknown as RawPortalTicketRow[];
     } else if (primaryRes.error) {
+      console.error('[hospital-portal/overview primary]', primaryRes.error);
       return NextResponse.json(
-        { error: primaryRes.error.message || 'ไม่สามารถโหลดรายการใบงานได้' },
+        { error: 'ไม่สามารถโหลดรายการใบงานได้' },
         { status: 500 }
       );
     } else {
@@ -431,7 +433,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json(response);
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load hospital portal overview';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[hospital-portal/overview]', err);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดข้อมูลพอร์ทัลโรงพยาบาลได้' }, { status: 500 });
   }
 }

@@ -154,6 +154,12 @@ export default function AuditLogPage() {
         return <MessageSquarePlus size={14} color="var(--color-success)" aria-hidden="true" />;
       case 'template_delete':
         return <Trash2 size={14} color="var(--color-danger)" aria-hidden="true" />;
+      case 'auth_login_success':
+        return <Shield size={14} color="var(--color-success)" aria-hidden="true" />;
+      case 'auth_login_failed':
+        return <Lock size={14} color="var(--color-danger)" aria-hidden="true" />;
+      case 'auth_logout':
+        return <User size={14} color="var(--color-text-muted)" aria-hidden="true" />;
       case 'reopen':
         return <ArrowRight size={14} color="var(--color-primary)" aria-hidden="true" />;
       case 'note':
@@ -208,11 +214,14 @@ export default function AuditLogPage() {
     }));
 
     try {
-      const XLSX = await import('xlsx');
-      const ws = XLSX.utils.json_to_sheet(dataToExport);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Audit Logs');
-      XLSX.writeFile(wb, `${t('settingsAudit.messages.exportPrefix')}_${activeTab}_${new Date().getTime()}.xlsx`);
+      const [{ default: writeXlsxFile }, { recordsToSheetData }] = await Promise.all([
+        import('write-excel-file/browser'),
+        import('@/lib/utils/xlsxData'),
+      ]);
+      const sheetData = recordsToSheetData(dataToExport);
+      await writeXlsxFile(sheetData, { sheet: 'Audit Logs' }).toFile(
+        `${t('settingsAudit.messages.exportPrefix')}_${activeTab}_${new Date().getTime()}.xlsx`
+      );
     } catch (err) {
       console.error('Audit Log Excel Export Error:', err);
       addToast({
@@ -477,6 +486,9 @@ export default function AuditLogPage() {
                       <option value="PROFILE_UPDATE">{translateAuditAction('profile_update', locale)}</option>
                       <option value="TEMPLATE_ADD">{translateAuditAction('template_add', locale)}</option>
                       <option value="TEMPLATE_DELETE">{translateAuditAction('template_delete', locale)}</option>
+                      <option value="AUTH_LOGIN_SUCCESS">{translateAuditAction('auth_login_success', locale)}</option>
+                      <option value="AUTH_LOGIN_FAILED">{translateAuditAction('auth_login_failed', locale)}</option>
+                      <option value="AUTH_LOGOUT">{translateAuditAction('auth_logout', locale)}</option>
                     </>
                   )}
                 </Select>

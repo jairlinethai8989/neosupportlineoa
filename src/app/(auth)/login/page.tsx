@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import { AlertCircle, Eye, EyeOff, Lock, ShieldCheck, User } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getMyLandingPageAction } from '@/modules/projects/actions';
+import { recordLoginFailureAction, recordLoginSuccessAction } from '@/modules/auth/actions';
+import { sanitizeRedirectPath } from '@/lib/security/safeRedirect';
 import { Button, Card, CardBody, Input } from '@/components/ui';
 
 export default function LoginPage() {
@@ -36,12 +38,18 @@ export default function LoginPage() {
         password,
       });
 
-      if (signInError) throw signInError;
+      if (signInError) {
+        void recordLoginFailureAction(finalEmail);
+        throw signInError;
+      }
+
+      await recordLoginSuccessAction();
 
       const params = new URLSearchParams(window.location.search);
-      let finalRedirectTo = params.get('redirectTo') || '/';
+      const rawRedirectTo = params.get('redirectTo');
+      let finalRedirectTo = sanitizeRedirectPath(rawRedirectTo, '/');
 
-      if (!params.get('redirectTo') || finalRedirectTo === '/') {
+      if (!rawRedirectTo || finalRedirectTo === '/') {
         const profile = await getMyLandingPageAction().catch(() => null);
 
         if (profile?.landing_page === 'inbox') {
@@ -57,8 +65,8 @@ export default function LoginPage() {
 
       window.location.href = finalRedirectTo;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : null;
-      setError(message || 'รหัสผ่านหรือชื่อผู้ใช้ไม่ถูกต้อง');
+      console.error('Login error:', err);
+      setError('รหัสผ่านหรือชื่อผู้ใช้ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
     } finally {
       setLoading(false);
     }

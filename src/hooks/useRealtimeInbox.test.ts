@@ -15,6 +15,12 @@ vi.mock('@/modules/projects/actions', () => ({
   updateMyPresenceStatusAction: vi.fn(),
 }));
 
+vi.mock('@/modules/auth/actions', () => ({
+  recordLoginSuccessAction: vi.fn(),
+  recordLoginFailureAction: vi.fn(),
+  recordLogoutAction: vi.fn(),
+}));
+
 import { isConversationActiveLike, sortConversations, upsertConversation } from './useRealtimeInbox';
 
 function makeConversation(

@@ -194,7 +194,7 @@ export async function POST(req: Request) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to submit hospital portal reply';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[hospital-portal/comment]', err);
+    return NextResponse.json({ error: 'ไม่สามารถส่งข้อความตอบกลับได้' }, { status: 500 });
   }
 }

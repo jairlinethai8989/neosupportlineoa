@@ -10,6 +10,7 @@ import {
   sendMyPresenceHeartbeatAction,
   updateMyPresenceStatusAction,
 } from '@/modules/projects/actions';
+import { recordLogoutAction } from '@/modules/auth/actions';
 import type { ProjectSummary } from '@/types/project';
 import type { DashboardBootstrapData } from '@/lib/server/dashboardBootstrap';
 
@@ -296,7 +297,10 @@ export function AppProvider({
   const logout = useCallback(async () => {
     if (currentUserId) {
       try {
-        await updateMyPresenceStatusAction('Offline');
+        await Promise.allSettled([
+          updateMyPresenceStatusAction('Offline'),
+          recordLogoutAction(),
+        ]);
       } catch (err) {
         console.error('Failed to update status to Offline on logout:', err);
       }

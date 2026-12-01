@@ -386,7 +386,10 @@ export function StaffAnalyticsDashboard({
   const handleExportExcel = async () => {
     if (!evaluation || !data) return;
     try {
-      const XLSX = await import('xlsx');
+      const [{ default: writeXlsxFile }, { matrixToSheetData }] = await Promise.all([
+        import('write-excel-file/browser'),
+        import('@/lib/utils/xlsxData'),
+      ]);
 
       const excelData = [
         ['รายงานการประเมินผลงานพนักงานด้วย AI'],
@@ -415,10 +418,9 @@ export function StaffAnalyticsDashboard({
         ['สรุปภาพรวมผู้บริหาร', evaluation.overallSummary],
       ];
 
-      const ws = XLSX.utils.aoa_to_sheet(excelData);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'AI Evaluation');
-      XLSX.writeFile(wb, `AI_Evaluation_${selectedAgentName}_${dateRange.start}_to_${dateRange.end}.xlsx`);
+      await writeXlsxFile(matrixToSheetData(excelData), { sheet: 'AI Evaluation' }).toFile(
+        `AI_Evaluation_${selectedAgentName}_${dateRange.start}_to_${dateRange.end}.xlsx`
+      );
 
       addToast({
         id: `excel-ok-${Date.now()}`,

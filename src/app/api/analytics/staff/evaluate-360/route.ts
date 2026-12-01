@@ -64,8 +64,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ evaluations });
   } catch (error: unknown) {
     console.error('Error fetching 360 evaluations:', error);
-    const message = error instanceof Error ? error.message : 'Internal Server Error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'ไม่สามารถโหลดข้อมูลการประเมินได้' }, { status: 500 });
   }
 }
 
@@ -310,7 +309,6 @@ ${chatText}
 
   } catch (error: unknown) {
     console.error('Error processing 360 evaluation endpoint:', error);
-    const message = error instanceof Error ? error.message : 'Internal Server Error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'ไม่สามารถประมวลผลการประเมินได้' }, { status: 500 });
   }
 }

@@ -162,7 +162,7 @@ export async function GET(_req: Request, { params }: Params) {
       },
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[tickets/export-summary]', error);
+    return NextResponse.json({ error: 'ไม่สามารถสร้างเอกสารสรุปใบงานได้' }, { status: 500 });
   }
 }

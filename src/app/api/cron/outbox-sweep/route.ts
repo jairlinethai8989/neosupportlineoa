@@ -36,8 +36,7 @@ export async function GET(req: Request) {
     const summary = await sweepPendingOutboxEvents(limit);
     return NextResponse.json({ ok: true, ...summary });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Outbox sweep failed';
-    console.error('[OutboxSweepCron] Error:', message);
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error('[OutboxSweepCron] Error:', err);
+    return NextResponse.json({ ok: false, error: 'Outbox sweep failed' }, { status: 500 });
   }
 }

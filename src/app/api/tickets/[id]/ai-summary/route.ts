@@ -184,12 +184,11 @@ ${chatLog}
 
   } catch (error: unknown) {
     console.error('Error calling Gemini endpoint:', error);
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    
+
     return NextResponse.json({
       ...fallbackAnalysis,
       isSimulated: true,
-      errorMsg: message
+      errorMsg: 'ไม่สามารถเชื่อมต่อบริการวิเคราะห์ AI ได้ในขณะนี้ (แสดงผลจำลอง)',
     });
   }
 }

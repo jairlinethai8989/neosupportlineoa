@@ -217,7 +217,7 @@ export async function POST(req: Request) {
       message: `Successfully exported ${rows.length} rows to Google Sheets.`,
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Internal server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[reports/daily/google-sheets]', error);
+    return NextResponse.json({ error: 'ไม่สามารถส่งออกข้อมูลไปยัง Google Sheets ได้' }, { status: 500 });
   }
 }

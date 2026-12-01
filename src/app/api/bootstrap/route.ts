@@ -23,7 +23,7 @@ export async function GET(req: Request) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load bootstrap data';
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error('[api/bootstrap]', err);
+    return NextResponse.json({ error: 'ไม่สามารถโหลดข้อมูลเริ่มต้นของระบบได้' }, { status: 500 });
   }
 }
