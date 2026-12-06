@@ -603,12 +603,12 @@ const messages: Record<StaffLocale, MessageDictionary> = {
       statuses: {
         new: 'ใบงานใหม่',
         inProgress: 'กำลังดำเนินงาน',
-        resolved: 'ปิดแล้ว',
+        resolved: 'ปิดงานแล้ว',
         escalated: 'ส่งต่อ',
         pending: 'รอดำเนินการ',
         assigned: 'มอบหมายแล้ว',
         closed: 'ปิดงาน',
-        fixCompleted: 'แก้ไขเสร็จสิ้น',
+        fixCompleted: 'แก้เสร็จ · รอปิดงาน',
       },
       priorities: {
         critical: 'วิกฤต',
@@ -1245,7 +1245,7 @@ const messages: Record<StaffLocale, MessageDictionary> = {
         pending: 'Pending',
         assigned: 'Assigned',
         closed: 'Closed',
-        fixCompleted: 'Fix Completed',
+        fixCompleted: 'Fixed · Ready to Close',
       },
       priorities: {
         critical: 'Critical',
