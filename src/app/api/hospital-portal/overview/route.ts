@@ -5,6 +5,7 @@ import {
   resolveHospitalPortalToken,
 } from '@/lib/server/hospitalPortalAuth';
 import { maskSensitivePatientData } from '@/lib/security/pdpaMasker';
+import { enforcePublicRateLimit } from '@/lib/security/rateLimit';
 import {
   getTicketAgeDays,
   isMissingTriageColumnError,
@@ -129,6 +130,9 @@ function extractImageUrl(row: RawPortalMessageRow): string | null {
 }
 
 export async function POST(req: Request) {
+  const limited = enforcePublicRateLimit(req, 'hospital:overview', 60, 60_000);
+  if (limited) return limited;
+
   try {
     const body = (await req.json().catch(() => ({}))) as {
       token?: string;

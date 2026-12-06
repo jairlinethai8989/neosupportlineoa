@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import { getPortalTicketDetailAction } from '@/app/actions/portalActions';
+import { enforcePublicRateLimit } from '@/lib/security/rateLimit';
 
 export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const limited = enforcePublicRateLimit(req, 'portal:ticket-detail', 60, 60_000);
+  if (limited) return limited;
+
   try {
     const { id } = await context.params;
     const body = (await req.json().catch(() => ({}))) as {

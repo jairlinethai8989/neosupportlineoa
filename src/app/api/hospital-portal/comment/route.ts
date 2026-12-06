@@ -8,12 +8,16 @@ import { maskSensitivePatientData } from '@/lib/security/pdpaMasker';
 import { invalidateAllLiveCaches } from '@/lib/cache/liveCache';
 import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 import { notifyStaffGroupIfConfigured } from '@/lib/utils/lineNotifications';
+import { enforcePublicRateLimit } from '@/lib/security/rateLimit';
 
 const APP_BASE_URL = (
   process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app'
 ).replace(/\/$/, '');
 
 export async function POST(req: Request) {
+  const limited = enforcePublicRateLimit(req, 'hospital:comment', 20, 60_000);
+  if (limited) return limited;
+
   try {
     const body = (await req.json().catch(() => ({}))) as {
       token?: string;
