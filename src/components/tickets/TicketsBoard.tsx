@@ -26,9 +26,9 @@ import {
 import type { TicketWorkspaceTicket } from '@/types/tickets';
 import styles from '@/app/(dashboard)/tickets/tickets-workspace.module.css';
 
-// Column order in the workspace board.
-// Keep "Resolved" ("ปิดแล้ว") next to "In Progress" ("กำลังดำเนินงาน") for faster scanning.
-const WORKFLOW = ['New', 'In Progress', 'Resolved', 'Escalated', 'Fix Completed', 'Pending'] as const;
+// Column order in the workspace board following natural left-to-right lifecycle:
+// Intake -> Active Work -> Waiting -> Escalated -> Ready to Close -> Closed.
+const WORKFLOW = ['New', 'In Progress', 'Pending', 'Escalated', 'Fix Completed', 'Resolved'] as const;
 const COLUMN_PAGE_SIZE = 10;
 const DRAG_THRESHOLD_PX = 4;
 
@@ -47,10 +47,10 @@ const CARD_TIME_FORMATTER = new Intl.DateTimeFormat('th-TH', {
 const STATUS_ACCENT: Record<string, string> = {
   New: 'var(--color-primary)',
   'In Progress': 'var(--color-warning)',
-  Resolved: 'var(--color-success)',
-  Escalated: 'var(--color-info)',
-  'Fix Completed': 'var(--color-info)',
   Pending: 'var(--color-danger)',
+  Escalated: 'var(--color-info)',
+  'Fix Completed': '#0d9488',
+  Resolved: 'var(--color-success)',
 };
 
 function getTicketDuration(createdAt: string) {
