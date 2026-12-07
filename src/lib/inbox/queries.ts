@@ -79,11 +79,7 @@ export const inboxConversationSelectForList = `
     line_user_id,
     avatar_url,
     organization_id,
-    department_id,
-    position_id,
-    organizations:organization_id (id, name),
-    departments:department_id (id, name),
-    positions:position_id (id, name)
+    organizations:organization_id (id, name)
   ),
   ticket_data:current_ticket_id (
     id,
@@ -108,11 +104,7 @@ export const inboxConversationSelectForListLegacy = `
     display_name,
     line_user_id,
     organization_id,
-    department_id,
-    position_id,
-    organizations:organization_id (id, name),
-    departments:department_id (id, name),
-    positions:position_id (id, name)
+    organizations:organization_id (id, name)
   ),
   ticket_data:current_ticket_id (
     id,
