@@ -95,27 +95,16 @@ export function useRealtimeInbox(options: {
   const { effectiveProjectIds, selectedProjectId, projectsLoaded } = useAppContext();
   const scopeKey = `${selectedProjectId}:${effectiveProjectIds ? effectiveProjectIds.join(',') : 'all'}`;
 
-  // Seed module cache once if server SSR data matches current scope and cache is empty
-  if (
+  // Resolve initial cache or SSR data purely without mutating module globals during render
+  const initialCache = inboxWorkspaceCache;
+  const matchingSsrSeed =
     initialData &&
     page === 1 &&
-    !inboxWorkspaceCache &&
+    !initialCache &&
     initialData.scopeKey === scopeKey &&
     (initialData.conversations.length > 0 || !initialData.hasNextPage)
-  ) {
-    const cursorMap = new Map<number, { lastMessageAt: string; id: string } | null>([[1, null]]);
-    if (initialData.hasNextPage && initialData.nextCursor) {
-      cursorMap.set(2, initialData.nextCursor);
-    }
-    inboxWorkspaceCache = {
-      conversationsByPage: new Map([[1, initialData.conversations]]),
-      hasNextPageByPage: new Map([[1, initialData.hasNextPage]]),
-      cursorByPage: cursorMap,
-      page: 1,
-      pageSize,
-      scopeKey,
-    };
-  }
+      ? initialData
+      : null;
 
   const getOrInitializeCache = useCallback((): InboxWorkspaceCache => {
     if (!inboxWorkspaceCache) {
@@ -131,33 +120,38 @@ export function useRealtimeInbox(options: {
     return inboxWorkspaceCache;
   }, [page, pageSize, scopeKey]);
 
-  const initialCache = inboxWorkspaceCache;
-
   const [conversations, setConversations] = useState<InboxConversation[]>(() => {
-    return initialCache?.conversationsByPage.get(page) || [];
+    if (initialCache?.conversationsByPage.has(page)) {
+      return initialCache.conversationsByPage.get(page) || [];
+    }
+    return matchingSsrSeed?.conversations || [];
   });
   const [hasNextPage, setHasNextPage] = useState<boolean>(() => {
-    return initialCache?.hasNextPageByPage.get(page) || false;
+    if (initialCache?.hasNextPageByPage.has(page)) {
+      return initialCache.hasNextPageByPage.get(page) || false;
+    }
+    return matchingSsrSeed?.hasNextPage || false;
   });
   const [loading, setLoading] = useState(() => {
-    if (!initialCache) return true;
-    return !initialCache.conversationsByPage.has(page);
+    if (initialCache?.conversationsByPage.has(page)) return false;
+    if (matchingSsrSeed) return false;
+    return true;
   });
-  const skipInitialFetchRef = useRef(
-    Boolean(
-      initialData &&
-        page === 1 &&
-        initialData.scopeKey === scopeKey &&
-        initialData.conversations.length > 0
-    )
-  );
+  const skipInitialFetchRef = useRef(Boolean(matchingSsrSeed));
 
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
   const unmountedRef = useRef(false);
   const cursorByPageRef = useRef<Map<number, { lastMessageAt: string; id: string } | null>>(
-    initialCache?.cursorByPage || new Map([[1, null]])
+    (() => {
+      if (initialCache?.cursorByPage) return initialCache.cursorByPage;
+      const map = new Map<number, { lastMessageAt: string; id: string } | null>([[1, null]]);
+      if (matchingSsrSeed?.hasNextPage && matchingSsrSeed.nextCursor) {
+        map.set(2, matchingSsrSeed.nextCursor);
+      }
+      return map;
+    })()
   );
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -251,6 +245,8 @@ export function useRealtimeInbox(options: {
     }
   }, [effectiveProjectIds, page, pageSize, projectsLoaded]);
 
+  const scheduleRefreshRef = useRef<(delayMs?: number) => void>(() => {});
+
   const scheduleRefresh = useCallback((delayMs = 250) => {
     if (refreshTimerRef.current) {
       clearTimeout(refreshTimerRef.current);
@@ -266,11 +262,15 @@ export function useRealtimeInbox(options: {
         refreshInFlightRef.current = false;
         if (refreshQueuedRef.current && !unmountedRef.current) {
           refreshQueuedRef.current = false;
-          scheduleRefresh(120);
+          scheduleRefreshRef.current(120);
         }
       });
     }, delayMs);
   }, [fetchConversations]);
+
+  useEffect(() => {
+    scheduleRefreshRef.current = scheduleRefresh;
+  }, [scheduleRefresh]);
 
   useEffect(() => {
     if (page === 1 && cursorByPageRef.current.get(1) !== null) {

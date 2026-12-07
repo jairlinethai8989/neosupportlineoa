@@ -139,35 +139,23 @@ function MainSidebarComponent({ onClickLink, isCollapsed = false }: SidebarProps
     [pathname, router]
   );
 
-  // Warm the 3 highest-traffic workspace routes on idle so the first click is instant
+  // Warm the 3 highest-traffic workspace routes early with short staggers
+  // so both JS chunks and RSC server caches are ready before the first click
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const hotRoutes = ['/tickets', '/inbox', '/customers'];
-    let timerId: number | null = null;
-    let idleId: number | null = null;
-
-    const warmRoutes = () => {
-      for (const route of hotRoutes) {
+    const schedule = [
+      { route: '/tickets', delayMs: 150 },
+      { route: '/inbox', delayMs: 350 },
+      { route: '/customers', delayMs: 600 },
+    ];
+    const timers = schedule.map(({ route, delayMs }) =>
+      window.setTimeout(() => {
         prefetchRoute(route);
-      }
-    };
-
-    const win = window as Window & {
-      requestIdleCallback?: (cb: IdleRequestCallback, opts?: IdleRequestOptions) => number;
-      cancelIdleCallback?: (handle: number) => void;
-    };
-
-    if (typeof win.requestIdleCallback === 'function') {
-      idleId = win.requestIdleCallback(warmRoutes, { timeout: 1500 });
-    } else {
-      timerId = window.setTimeout(warmRoutes, 1200);
-    }
+      }, delayMs)
+    );
 
     return () => {
-      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
-        win.cancelIdleCallback(idleId);
-      }
-      if (timerId !== null) {
+      for (const timerId of timers) {
         window.clearTimeout(timerId);
       }
     };
