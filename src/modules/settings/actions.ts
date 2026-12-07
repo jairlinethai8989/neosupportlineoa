@@ -6,6 +6,7 @@ import {
   deleteStaffProfileServer,
   getBrandingSettingsServer,
   getMyProfileSettingsBundleServer,
+  getTicketNumberSettingsBundleServer,
   listAuditAgentsServer,
   listAuditLogsServer,
   listMasterItemsServer,
@@ -15,6 +16,8 @@ import {
   saveBrandingSettingsServer,
   saveGoogleSheetsUrlServer,
   saveSlaRulesServer,
+  saveTicketNumberConfigServer,
+  seedTicketSequenceServer,
   toggleMasterItemStatusServer,
   updateMasterItemServer,
   updateMyProfileSettingsServer,
@@ -30,6 +33,8 @@ import type {
   SaveBrandingInput,
   SaveGoogleSheetsUrlInput,
   SaveSlaRulesInput,
+  SaveTicketNumberConfigInput,
+  SeedTicketSequenceInput,
   ToggleMasterItemInput,
   UpdateMasterItemInput,
   UpdateMyProfileInput,
@@ -119,4 +124,16 @@ export async function deleteStaffProfileAction(staffId: string, staffName: strin
 
 export async function updateStaffPermissionsAction(input: UpdateStaffPermissionsInput) {
   return updateStaffPermissionsServer(input);
+}
+
+export async function getTicketNumberSettingsBundleAction(projectId?: string | null) {
+  return getTicketNumberSettingsBundleServer(projectId);
+}
+
+export async function saveTicketNumberConfigAction(input: SaveTicketNumberConfigInput) {
+  return saveTicketNumberConfigServer(input);
+}
+
+export async function seedTicketSequenceAction(input: SeedTicketSequenceInput) {
+  return seedTicketSequenceServer(input);
 }

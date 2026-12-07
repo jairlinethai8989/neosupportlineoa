@@ -40,6 +40,7 @@ import {
   type TransitionTicketInput,
   type UpdateTicketFieldInput,
 } from './schemas';
+import { generateTicketNumberServer } from './ticketNumbering.server';
 
 const WORKSPACE_TICKET_SELECT_LEGACY = `
   id,
@@ -390,10 +391,13 @@ export async function createInternalTicket(rawInput: CreateInternalTicketInput) 
     staffCustomerId = newCust?.id || null;
   }
 
-  const prefix = projectRes.data?.code || 'TIC';
   const now = new Date();
-  const datePart = now.toISOString().slice(0, 10).replace(/-/g, '');
-  const ticketNo = `${prefix}-${datePart}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const ticketNo = await generateTicketNumberServer({
+    projectId: effectiveProjectId,
+    organizationId: input.organizationId,
+    projectCodeHint: projectRes.data?.code || null,
+    nowMs: now.getTime(),
+  });
 
   let slaDueAt: string | null = null;
   try {

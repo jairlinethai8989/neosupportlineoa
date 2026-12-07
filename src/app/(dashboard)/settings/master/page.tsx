@@ -9,6 +9,7 @@ import {
   Edit3,
   FileSpreadsheet,
   FileText,
+  Hash,
   Layout,
   Link2,
   Loader2,
@@ -45,6 +46,7 @@ import {
   Select,
 } from '@/components/ui';
 import { HospitalPortalLinkModal } from '@/components/settings/HospitalPortalLinkModal';
+import { TicketNumberingSettingsCard } from '@/components/settings/TicketNumberingSettingsCard';
 import styles from '../settings.module.css';
 
 type Tab =
@@ -56,6 +58,7 @@ type Tab =
   | 'issue_types'
   | 'subject_types'
   | 'line_groups'
+  | 'ticket_numbering'
   | 'google_sheets'
   | 'gemini_api';
 
@@ -139,7 +142,11 @@ export default function MasterSettingsPage() {
       return;
     }
 
-    if (activeTab === 'google_sheets' || activeTab === 'gemini_api') {
+    if (
+      activeTab === 'google_sheets' ||
+      activeTab === 'gemini_api' ||
+      activeTab === 'ticket_numbering'
+    ) {
       setItems([]);
       return;
     }
@@ -338,6 +345,12 @@ export default function MasterSettingsPage() {
       desc: t('settingsMaster.descriptions.lineGroups'),
       scope: 'global',
     },
+    ticket_numbering: {
+      title: 'รูปแบบเลขใบงาน / Ticket Numbering',
+      icon: Hash,
+      desc: 'กำหนดรูปแบบเลขใบงานอัตโนมัติ (เช่น SRS_NANGRONG_IPD_69_3777) และตั้งเลขรันต่อจากระบบเดิม',
+      scope: 'hybrid',
+    },
     google_sheets: {
       title: 'Google Sheets',
       icon: FileSpreadsheet,
@@ -398,6 +411,7 @@ export default function MasterSettingsPage() {
             'issue_types',
             'subject_types',
             'line_groups',
+            'ticket_numbering',
             'google_sheets',
             'gemini_api',
           ] as Tab[]
@@ -421,7 +435,13 @@ export default function MasterSettingsPage() {
       </div>
 
       {/* Main Content */}
-      {activeTab === 'google_sheets' ? (
+      {activeTab === 'ticket_numbering' ? (
+        <TicketNumberingSettingsCard
+          canEdit={canEdit}
+          projects={projects}
+          organizations={organizations}
+        />
+      ) : activeTab === 'google_sheets' ? (
         <GoogleSheetsConfigForm globalSettings={globalSettings} onSaveSuccess={() => refreshData('settings')} />
       ) : activeTab === 'gemini_api' ? (
         <GeminiConfigForm globalSettings={globalSettings} onSaveSuccess={() => refreshData('settings')} />

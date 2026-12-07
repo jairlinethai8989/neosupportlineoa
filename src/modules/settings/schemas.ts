@@ -91,6 +91,31 @@ export const recordAuditLogInputSchema = z.object({
   note: z.string().trim().max(1000).optional(),
 });
 
+export const saveTicketNumberConfigInputSchema = z.object({
+  project_id: optionalUuidSchema,
+  prefix: z
+    .string()
+    .trim()
+    .max(16)
+    .regex(/^[A-Za-z0-9]*$/, 'Prefix ต้องเป็นตัวอักษรภาษาอังกฤษหรือตัวเลขเท่านั้น')
+    .default('SRS'),
+  include_org: z.boolean(),
+  include_project: z.boolean(),
+  date_format: z.enum(['TH_YY', 'YY', 'TH_YYMM', 'YYMM', 'YYYYMM', 'YYMMDD', 'NONE']),
+  separator: z.enum(['_', '-', '/', '']),
+  reset_period: z.enum(['yearly', 'monthly', 'never']),
+  sequence_scope: z.enum(['per_org_project', 'per_organization', 'per_project']),
+  seq_digits: z.coerce.number().int().min(3).max(6),
+});
+
+export const seedTicketSequenceInputSchema = z.object({
+  project_id: optionalUuidSchema,
+  organization_id: optionalUuidSchema,
+  sequence_scope: z.enum(['per_org_project', 'per_organization', 'per_project']),
+  reset_period: z.enum(['yearly', 'monthly', 'never']),
+  last_number: z.coerce.number().int().min(0).max(9_999_999),
+});
+
 export type ListAuditLogsInput = z.infer<typeof listAuditLogsInputSchema>;
 export type SaveBrandingInput = z.infer<typeof saveBrandingInputSchema>;
 export type SaveSlaRulesInput = z.infer<typeof saveSlaRulesInputSchema>;
@@ -98,6 +123,8 @@ export type CreateMasterItemInput = z.infer<typeof createMasterItemInputSchema>;
 export type UpdateMasterItemInput = z.infer<typeof updateMasterItemInputSchema>;
 export type ToggleMasterItemInput = z.infer<typeof toggleMasterItemInputSchema>;
 export type SaveGoogleSheetsUrlInput = z.infer<typeof saveGoogleSheetsUrlInputSchema>;
+export type SaveTicketNumberConfigInput = z.infer<typeof saveTicketNumberConfigInputSchema>;
+export type SeedTicketSequenceInput = z.infer<typeof seedTicketSequenceInputSchema>;
 export type UpdateMyProfileInput = z.infer<typeof updateMyProfileInputSchema>;
 export type UpdateStaffPermissionsInput = z.infer<typeof updateStaffPermissionsInputSchema>;
 export type RecordAuditLogInput = z.infer<typeof recordAuditLogInputSchema>;
