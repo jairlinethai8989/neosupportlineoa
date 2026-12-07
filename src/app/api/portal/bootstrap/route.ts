@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { getPortalBootstrapAction } from '@/app/actions/portalActions';
+import { enforcePublicRateLimit } from '@/lib/security/rateLimit';
 
 export async function POST(req: Request) {
+  const limited = enforcePublicRateLimit(req, 'portal:bootstrap', 60, 60_000);
+  if (limited) return limited;
+
   try {
     const body = (await req.json().catch(() => ({}))) as {
       lineUserId?: string | null;
