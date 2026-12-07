@@ -1,6 +1,6 @@
 import React from 'react';
 import { TicketsWorkspaceClient } from '@/components/tickets/TicketsWorkspaceClient';
-import { getRequestDashboardBootstrap } from '@/lib/server/dashboardBootstrap';
+import { getRequestUserScope } from '@/lib/server/dashboardBootstrap';
 import {
   getInitialTicketsWorkspaceBootstrap,
   type InitialTicketsWorkspaceBootstrap,
@@ -18,11 +18,11 @@ export default async function TicketsPage({
 
   if (!resolvedParams?.customerId) {
     try {
-      const bootstrap = await getRequestDashboardBootstrap();
-      if (bootstrap) {
+      const scope = await getRequestUserScope();
+      if (scope) {
         initialWorkspace = await getInitialTicketsWorkspaceBootstrap({
-          selectedProjectId: bootstrap.initialSelectedProjectId,
-          scopedProjectIds: bootstrap.scopedProjectIds,
+          selectedProjectId: scope.initialSelectedProjectId,
+          scopedProjectIds: scope.scopedProjectIds,
           pageSize: 50,
         });
       }

@@ -81,20 +81,84 @@ const getCachedGlobalMasterData = unstable_cache(
   { revalidate: 30, tags: ['master-data'] }
 );
 
-export async function getDashboardBootstrapForUser(
+const getCachedUserProfileAndMemberships = (userId: string) =>
+  unstable_cache(
+    async () => {
+      const [profileRes, membershipsRes] = await Promise.all([
+        supabaseAdmin.from('profiles').select('*').eq('id', userId).maybeSingle(),
+        supabaseAdmin
+          .from('project_members')
+          .select('project_id, project_role')
+          .eq('profile_id', userId),
+      ]);
+
+      return {
+        userProfile: (profileRes.data as Record<string, unknown> | null) || null,
+        memberships: (membershipsRes.data || []) as Array<{
+          project_id: string;
+          project_role: 'lead' | 'agent' | 'viewer';
+        }>,
+      };
+    },
+    ['neo-user-scope-v1', userId],
+    { revalidate: 30, tags: ['master-data', `user:${userId}:scope`] }
+  )();
+
+const getCachedLiveCounts = (
+  scopeKey: string,
+  scopedProjectIds: string[] | null
+) =>
+  unstable_cache(
+    async () => {
+      if (Array.isArray(scopedProjectIds) && scopedProjectIds.length === 0) {
+        return { newTicketsCount: 0, inboxCount: 0 };
+      }
+
+      let ticketsCountQuery = supabaseAdmin
+        .from('tickets')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'New');
+
+      let inboxCountQuery = supabaseAdmin
+        .from('conversations')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'active');
+
+      if (scopedProjectIds && scopedProjectIds.length > 0) {
+        ticketsCountQuery = ticketsCountQuery.in('project_id', scopedProjectIds);
+        inboxCountQuery = inboxCountQuery.in('project_id', scopedProjectIds);
+      }
+
+      const [tCountRes, iCountRes] = await Promise.all([
+        ticketsCountQuery,
+        inboxCountQuery,
+      ]);
+
+      return {
+        newTicketsCount: tCountRes.count ?? 0,
+        inboxCount: iCountRes.count ?? 0,
+      };
+    },
+    ['neo-live-counts-v1', scopeKey],
+    {
+      revalidate: 15,
+      tags: [
+        'live-counts',
+        ...(scopedProjectIds || []).map((id) => `project:${id}`),
+      ],
+    }
+  )();
+
+async function resolveUserScopeCore(
   userId: string,
   requestedProjectId?: string | null
-): Promise<DashboardBootstrapData> {
-  const [profileRes, membershipsRes, globalMaster] = await Promise.all([
-    supabaseAdmin.from('profiles').select('*').eq('id', userId).maybeSingle(),
-    supabaseAdmin
-      .from('project_members')
-      .select('project_id, project_role')
-      .eq('profile_id', userId),
+) {
+  const [userMeta, globalMaster] = await Promise.all([
+    getCachedUserProfileAndMemberships(userId),
     getCachedGlobalMasterData(),
   ]);
 
-  const userProfile = (profileRes.data as Record<string, unknown> | null) || null;
+  const userProfile = userMeta.userProfile;
   const role = typeof userProfile?.role === 'string' ? userProfile.role : 'Viewer';
   const isAdmin = role === 'Administrator';
 
@@ -108,10 +172,7 @@ export async function getDashboardBootstrapForUser(
     }));
   } else {
     const projectMap = new Map(allProjects.map((p) => [p.id, p]));
-    for (const row of (membershipsRes.data || []) as Array<{
-      project_id: string;
-      project_role: 'lead' | 'agent' | 'viewer';
-    }>) {
+    for (const row of userMeta.memberships) {
       const project = projectMap.get(row.project_id);
       if (project) {
         userProjects.push({
@@ -143,30 +204,6 @@ export async function getDashboardBootstrapForUser(
     scopedProjectIds = userProjects.map((p) => p.id);
   }
 
-  let newTicketsCount = 0;
-  let inboxCount = 0;
-
-  if (!Array.isArray(scopedProjectIds) || scopedProjectIds.length > 0) {
-    let ticketsCountQuery = supabaseAdmin
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'New');
-
-    let inboxCountQuery = supabaseAdmin
-      .from('conversations')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'active');
-
-    if (scopedProjectIds && scopedProjectIds.length > 0) {
-      ticketsCountQuery = ticketsCountQuery.in('project_id', scopedProjectIds);
-      inboxCountQuery = inboxCountQuery.in('project_id', scopedProjectIds);
-    }
-
-    const [tCountRes, iCountRes] = await Promise.all([ticketsCountQuery, inboxCountQuery]);
-    newTicketsCount = tCountRes.count ?? 0;
-    inboxCount = iCountRes.count ?? 0;
-  }
-
   return {
     userId,
     userProfile,
@@ -175,12 +212,86 @@ export async function getDashboardBootstrapForUser(
     isAdmin,
     initialSelectedProjectId: effectiveSelected,
     scopedProjectIds,
-    counts: {
-      newTicketsCount,
-      inboxCount,
-    },
   };
 }
+
+export async function getDashboardBootstrapForUser(
+  userId: string,
+  requestedProjectId?: string | null
+): Promise<DashboardBootstrapData> {
+  const scope = await resolveUserScopeCore(userId, requestedProjectId);
+  const scopeKey = `${scope.initialSelectedProjectId}:${
+    scope.scopedProjectIds ? scope.scopedProjectIds.join(',') : 'all'
+  }`;
+  const counts = await getCachedLiveCounts(scopeKey, scope.scopedProjectIds);
+
+  return {
+    ...scope,
+    counts,
+  };
+}
+
+export interface RequestUserScope {
+  userId: string | null;
+  isAdmin: boolean;
+  initialSelectedProjectId: string;
+  scopedProjectIds: string[] | null;
+}
+
+/**
+ * Fast per-request user & project scope loader (skips live badge count queries)
+ * for workspace pages like /tickets and /inbox.
+ */
+export const getRequestUserScope = cache(
+  async (): Promise<RequestUserScope | null> => {
+    const profileBypassAuth =
+      process.env.NODE_ENV !== 'production' &&
+      process.env.PROFILE_BYPASS_AUTH === '1';
+
+    const cookieStore = await cookies();
+    const selectedProjectCookie =
+      cookieStore.get(SELECTED_PROJECT_COOKIE_KEY)?.value || 'all';
+
+    if (profileBypassAuth) {
+      return {
+        userId: null,
+        isAdmin: true,
+        initialSelectedProjectId: selectedProjectCookie,
+        scopedProjectIds:
+          selectedProjectCookie !== 'all' ? [selectedProjectCookie] : null,
+      };
+    }
+
+    const headerStore = await headers();
+    const middlewareUserId = await verifyEdgeAuthUserId(
+      headerStore.get(MIDDLEWARE_USER_HEADER)
+    );
+    if (middlewareUserId) {
+      const scope = await resolveUserScopeCore(middlewareUserId, selectedProjectCookie);
+      return {
+        userId: scope.userId,
+        isAdmin: scope.isAdmin,
+        initialSelectedProjectId: scope.initialSelectedProjectId,
+        scopedProjectIds: scope.scopedProjectIds,
+      };
+    }
+
+    const supabaseServer = await createSupabaseServerClient();
+    const {
+      data: { user },
+    } = await supabaseServer.auth.getUser();
+
+    if (!user) return null;
+
+    const scope = await resolveUserScopeCore(user.id, selectedProjectCookie);
+    return {
+      userId: scope.userId,
+      isAdmin: scope.isAdmin,
+      initialSelectedProjectId: scope.initialSelectedProjectId,
+      scopedProjectIds: scope.scopedProjectIds,
+    };
+  }
+);
 
 /**
  * Per-request memoized bootstrap loader shared between DashboardLayout and DashboardPage.

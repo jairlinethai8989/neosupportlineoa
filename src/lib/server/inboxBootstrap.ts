@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
   enrichConversationsIfNeeded,
@@ -120,99 +121,119 @@ export async function getInitialInboxBootstrap(input: {
   const cid = input.cid?.trim() || null;
   const tid = input.tid?.trim() || null;
 
-  const [listRes, fetchedSelectedChat] = await Promise.all([
-    runConversationQueryWithAvatarFallback(
-      (selectClause) => {
-        let listQuery = supabaseAdmin
-          .from('conversations')
-          .select(selectClause)
-          .eq('status', 'active')
-          .order('last_message_at', { ascending: false, nullsFirst: false })
-          .order('id', { ascending: false })
-          .limit(pageSize + 1);
+  const loadInboxData = async (): Promise<InitialInboxBootstrap> => {
+    const [listRes, fetchedSelectedChat] = await Promise.all([
+      runConversationQueryWithAvatarFallback(
+        (selectClause) => {
+          let listQuery = supabaseAdmin
+            .from('conversations')
+            .select(selectClause)
+            .eq('status', 'active')
+            .order('last_message_at', { ascending: false, nullsFirst: false })
+            .order('id', { ascending: false })
+            .limit(pageSize + 1);
 
-        if (input.scopedProjectIds && input.scopedProjectIds.length > 0) {
-          listQuery = listQuery.in('project_id', input.scopedProjectIds);
-        }
+          if (input.scopedProjectIds && input.scopedProjectIds.length > 0) {
+            listQuery = listQuery.in('project_id', input.scopedProjectIds);
+          }
 
-        return listQuery;
-      },
-      { isList: true }
-    ),
-    cid || tid ? resolveConversationByCidOrTid(cid, tid) : Promise.resolve(null),
-  ]);
-
-  const rawRows = Array.isArray(listRes.data) ? listRes.data : [];
-  const normalizedList = await enrichConversationsIfNeeded(
-    normalizeInboxConversations(rawRows.slice(0, pageSize)),
-    supabaseAdmin
-  );
-  const visibleConversations = normalizedList.filter(isConversationActiveLikeServer);
-  const hasNextPage = rawRows.length > pageSize;
-  const lastRow = normalizedList[normalizedList.length - 1];
-  const nextCursor =
-    hasNextPage && lastRow?.last_message_at
-      ? { lastMessageAt: lastRow.last_message_at, id: lastRow.id }
-      : null;
-
-  const matchedFromList = cid
-    ? visibleConversations.find((c) => c.id === cid) || null
-    : tid
-      ? visibleConversations.find((c) => c.current_ticket_id === tid) || null
-      : null;
-
-  let initialSelectedChat = matchedFromList || fetchedSelectedChat;
-  if (initialSelectedChat && (!initialSelectedChat.customers || !initialSelectedChat.ticket_data)) {
-    const [enrichedSelected] = await enrichConversationsIfNeeded([initialSelectedChat], supabaseAdmin);
-    initialSelectedChat = enrichedSelected || initialSelectedChat;
-  }
-  let initialSelectedMessages: InboxMessage[] = [];
-  let initialSelectedTicket: InboxTicket | null = null;
-
-  if (initialSelectedChat) {
-    const targetTicketId =
-      tid || initialSelectedChat.current_ticket_id || initialSelectedChat.ticket_data?.id || null;
-
-    const [msgRes, ticketRes] = await Promise.all([
-      supabaseAdmin
-        .from('messages')
-        .select(inboxMessageSelect)
-        .eq('conversation_id', initialSelectedChat.id)
-        .order('created_at', { ascending: false })
-        .limit(50),
-      targetTicketId
-        ? (async () => {
-            const primaryTicket = await supabaseAdmin
-              .from('tickets')
-              .select(inboxTicketSelect)
-              .eq('id', targetTicketId)
-              .maybeSingle();
-            if (!primaryTicket.error) return primaryTicket;
-            if (isMissingTriageColumnError(primaryTicket.error)) {
-              return supabaseAdmin
-                .from('tickets')
-                .select(inboxTicketSelectLegacy)
-                .eq('id', targetTicketId)
-                .maybeSingle();
-            }
-            return primaryTicket;
-          })()
-        : Promise.resolve({ data: null, error: null }),
+          return listQuery;
+        },
+        { isList: true }
+      ),
+      cid || tid ? resolveConversationByCidOrTid(cid, tid) : Promise.resolve(null),
     ]);
 
-    initialSelectedMessages = normalizeInboxMessages((msgRes.data || []).reverse());
-    if (ticketRes.data) {
-      initialSelectedTicket = normalizeInboxTicket(ticketRes.data);
+    const rawRows = Array.isArray(listRes.data) ? listRes.data : [];
+    const normalizedList = await enrichConversationsIfNeeded(
+      normalizeInboxConversations(rawRows.slice(0, pageSize)),
+      supabaseAdmin
+    );
+    const visibleConversations = normalizedList.filter(isConversationActiveLikeServer);
+    const hasNextPage = rawRows.length > pageSize;
+    const lastRow = normalizedList[normalizedList.length - 1];
+    const nextCursor =
+      hasNextPage && lastRow?.last_message_at
+        ? { lastMessageAt: lastRow.last_message_at, id: lastRow.id }
+        : null;
+
+    const matchedFromList = cid
+      ? visibleConversations.find((c) => c.id === cid) || null
+      : tid
+        ? visibleConversations.find((c) => c.current_ticket_id === tid) || null
+        : null;
+
+    let initialSelectedChat = matchedFromList || fetchedSelectedChat;
+    if (initialSelectedChat && (!initialSelectedChat.customers || !initialSelectedChat.ticket_data)) {
+      const [enrichedSelected] = await enrichConversationsIfNeeded([initialSelectedChat], supabaseAdmin);
+      initialSelectedChat = enrichedSelected || initialSelectedChat;
     }
+    let initialSelectedMessages: InboxMessage[] = [];
+    let initialSelectedTicket: InboxTicket | null = null;
+
+    if (initialSelectedChat) {
+      const targetTicketId =
+        tid || initialSelectedChat.current_ticket_id || initialSelectedChat.ticket_data?.id || null;
+
+      const [msgRes, ticketRes] = await Promise.all([
+        supabaseAdmin
+          .from('messages')
+          .select(inboxMessageSelect)
+          .eq('conversation_id', initialSelectedChat.id)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        targetTicketId
+          ? (async () => {
+              const primaryTicket = await supabaseAdmin
+                .from('tickets')
+                .select(inboxTicketSelect)
+                .eq('id', targetTicketId)
+                .maybeSingle();
+              if (!primaryTicket.error) return primaryTicket;
+              if (isMissingTriageColumnError(primaryTicket.error)) {
+                return supabaseAdmin
+                  .from('tickets')
+                  .select(inboxTicketSelectLegacy)
+                  .eq('id', targetTicketId)
+                  .maybeSingle();
+              }
+              return primaryTicket;
+            })()
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+
+      initialSelectedMessages = normalizeInboxMessages((msgRes.data || []).reverse());
+      if (ticketRes.data) {
+        initialSelectedTicket = normalizeInboxTicket(ticketRes.data);
+      }
+    }
+
+    return {
+      conversations: visibleConversations,
+      hasNextPage,
+      nextCursor,
+      scopeKey,
+      initialSelectedChat,
+      initialSelectedMessages,
+      initialSelectedTicket,
+    };
+  };
+
+  if (cid || tid) {
+    return loadInboxData();
   }
 
-  return {
-    conversations: visibleConversations,
-    hasNextPage,
-    nextCursor,
-    scopeKey,
-    initialSelectedChat,
-    initialSelectedMessages,
-    initialSelectedTicket,
-  };
+  const loadCachedInbox = unstable_cache(
+    loadInboxData,
+    ['neo-inbox-bootstrap-v1', scopeKey, String(pageSize)],
+    {
+      revalidate: 10,
+      tags: [
+        'inbox-all',
+        ...(input.scopedProjectIds || []).map((id) => `project:${id}:inbox`),
+      ],
+    }
+  );
+
+  return loadCachedInbox();
 }
