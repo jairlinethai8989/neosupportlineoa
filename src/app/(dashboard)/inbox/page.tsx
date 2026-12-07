@@ -1,6 +1,6 @@
 import React from 'react';
 import { InboxWorkspaceClient } from '@/components/inbox/InboxWorkspaceClient';
-import { getRequestDashboardBootstrap } from '@/lib/server/dashboardBootstrap';
+import { getRequestUserScope } from '@/lib/server/dashboardBootstrap';
 import {
   getInitialInboxBootstrap,
   type InitialInboxBootstrap,
@@ -17,11 +17,11 @@ export default async function InboxPage({
   let initialInbox: InitialInboxBootstrap | null = null;
 
   try {
-    const bootstrap = await getRequestDashboardBootstrap();
-    if (bootstrap) {
+    const scope = await getRequestUserScope();
+    if (scope) {
       initialInbox = await getInitialInboxBootstrap({
-        selectedProjectId: bootstrap.initialSelectedProjectId,
-        scopedProjectIds: bootstrap.scopedProjectIds,
+        selectedProjectId: scope.initialSelectedProjectId,
+        scopedProjectIds: scope.scopedProjectIds,
         cid: resolvedParams?.cid || null,
         tid: resolvedParams?.tid || null,
         pageSize: 10,

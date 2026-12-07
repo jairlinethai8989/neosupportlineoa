@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache';
 import { DateTime } from 'luxon';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
@@ -44,65 +45,80 @@ export async function getInitialTicketsWorkspaceBootstrap(input: {
   }
 
   const bangkokNow = DateTime.now().setZone('Asia/Bangkok');
+  const bangkokDayKey = bangkokNow.toISODate() || new Date().toISOString().slice(0, 10);
   const fromIso = bangkokNow.startOf('day').toUTC().toISO() || new Date().toISOString();
   const toIso = bangkokNow.endOf('day').toUTC().toISO() || new Date().toISOString();
 
-  const buildQuery = (selectClause: string) => {
-    let query = supabaseAdmin.from('tickets').select(selectClause);
-    if (input.scopedProjectIds && input.scopedProjectIds.length > 0) {
-      query = query.in('project_id', input.scopedProjectIds);
+  const loadCachedTickets = unstable_cache(
+    async () => {
+      const buildQuery = (selectClause: string) => {
+        let query = supabaseAdmin.from('tickets').select(selectClause);
+        if (input.scopedProjectIds && input.scopedProjectIds.length > 0) {
+          query = query.in('project_id', input.scopedProjectIds);
+        }
+        query = query
+          .or(`and(created_at.gte.${fromIso},created_at.lte.${toIso}),status.in.(${PERSISTENT_OPEN_STATUSES})`)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(0, pageSize);
+        return query;
+      };
+
+      let ticketRes = await buildQuery(ticketWorkspaceTicketSelect);
+      if (ticketRes.error && isMissingTriageColumnError(ticketRes.error)) {
+        ticketRes = await buildQuery(ticketWorkspaceTicketSelectLegacy);
+      }
+      if (ticketRes.error) {
+        throw ticketRes.error;
+      }
+
+      const allNormalized = normalizeTicketWorkspaceTickets(ticketRes.data || []);
+      const hasNextPage = allNormalized.length > pageSize;
+      const pageTickets = allNormalized.slice(0, pageSize);
+
+      let conversations: TicketWorkspaceConversation[] = [];
+      if (pageTickets.length > 0) {
+        const ticketIds = pageTickets.map((t) => t.id);
+        const customerIds = Array.from(
+          new Set(
+            pageTickets
+              .map((t) => t.customer_id)
+              .filter((id): id is string => Boolean(id))
+          )
+        );
+
+        let convQuery = supabaseAdmin
+          .from('conversations')
+          .select(ticketWorkspaceConversationSelect);
+
+        if (customerIds.length > 0) {
+          convQuery = convQuery.or(
+            `current_ticket_id.in.(${ticketIds.join(',')}),and(customer_id.in.(${customerIds.join(',')}),status.eq.active)`
+          );
+        } else {
+          convQuery = convQuery.in('current_ticket_id', ticketIds);
+        }
+
+        const { data: convData } = await convQuery.order('last_message_at', { ascending: false });
+        conversations = normalizeTicketWorkspaceConversations(convData || []);
+      }
+
+      return {
+        tickets: pageTickets,
+        conversations,
+        hasNextPage,
+        scopeKey,
+      };
+    },
+    ['neo-tickets-bootstrap-v1', scopeKey, String(pageSize), bangkokDayKey],
+    {
+      revalidate: 15,
+      tags: [
+        'tickets-all',
+        ...(input.scopedProjectIds || []).map((id) => `project:${id}:tickets`),
+      ],
     }
-    query = query
-      .or(`and(created_at.gte.${fromIso},created_at.lte.${toIso}),status.in.(${PERSISTENT_OPEN_STATUSES})`)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .range(0, pageSize);
-    return query;
-  };
+  );
 
-  let ticketRes = await buildQuery(ticketWorkspaceTicketSelect);
-  if (ticketRes.error && isMissingTriageColumnError(ticketRes.error)) {
-    ticketRes = await buildQuery(ticketWorkspaceTicketSelectLegacy);
-  }
-  if (ticketRes.error) {
-    throw ticketRes.error;
-  }
-
-  const allNormalized = normalizeTicketWorkspaceTickets(ticketRes.data || []);
-  const hasNextPage = allNormalized.length > pageSize;
-  const pageTickets = allNormalized.slice(0, pageSize);
-
-  let conversations: TicketWorkspaceConversation[] = [];
-  if (pageTickets.length > 0) {
-    const ticketIds = pageTickets.map((t) => t.id);
-    const customerIds = Array.from(
-      new Set(
-        pageTickets
-          .map((t) => t.customer_id)
-          .filter((id): id is string => Boolean(id))
-      )
-    );
-
-    let convQuery = supabaseAdmin
-      .from('conversations')
-      .select(ticketWorkspaceConversationSelect);
-
-    if (customerIds.length > 0) {
-      convQuery = convQuery.or(
-        `current_ticket_id.in.(${ticketIds.join(',')}),and(customer_id.in.(${customerIds.join(',')}),status.eq.active)`
-      );
-    } else {
-      convQuery = convQuery.in('current_ticket_id', ticketIds);
-    }
-
-    const { data: convData } = await convQuery.order('last_message_at', { ascending: false });
-    conversations = normalizeTicketWorkspaceConversations(convData || []);
-  }
-
-  return {
-    tickets: pageTickets,
-    conversations,
-    hasNextPage,
-    scopeKey,
-  };
+  return loadCachedTickets();
 }

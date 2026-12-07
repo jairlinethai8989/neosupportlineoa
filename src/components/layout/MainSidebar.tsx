@@ -2,7 +2,7 @@
 /* eslint-disable @next/next/no-img-element */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   Bell,
   Check,
@@ -61,6 +61,8 @@ function isGroupItem(item: SidebarItem): item is SidebarGroupItem {
 
 function MainSidebarComponent({ onClickLink, isCollapsed = false }: SidebarProps) {
   const pathname = usePathname();
+  const router = useRouter();
+  const prefetchedRef = useRef<Set<string>>(new Set());
   const {
     companySettings: company,
     userProfile: profile,
@@ -123,6 +125,53 @@ function MainSidebarComponent({ onClickLink, isCollapsed = false }: SidebarProps
   const handleMouseLeave = useCallback(() => {
     setHoveredItem(null);
   }, []);
+
+  const prefetchRoute = useCallback(
+    (path: string) => {
+      if (!path || path === pathname || prefetchedRef.current.has(path)) return;
+      prefetchedRef.current.add(path);
+      try {
+        router.prefetch(path);
+      } catch {
+        // Ignore transient prefetch errors
+      }
+    },
+    [pathname, router]
+  );
+
+  // Warm the 3 highest-traffic workspace routes on idle so the first click is instant
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hotRoutes = ['/tickets', '/inbox', '/customers'];
+    let timerId: number | null = null;
+    let idleId: number | null = null;
+
+    const warmRoutes = () => {
+      for (const route of hotRoutes) {
+        prefetchRoute(route);
+      }
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: IdleRequestCallback, opts?: IdleRequestOptions) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(warmRoutes, { timeout: 1500 });
+    } else {
+      timerId = window.setTimeout(warmRoutes, 1200);
+    }
+
+    return () => {
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [prefetchRoute]);
 
   const userRole = profile?.role || '';
   const permissions = profile?.permissions || null;
@@ -471,7 +520,11 @@ function MainSidebarComponent({ onClickLink, isCollapsed = false }: SidebarProps
             href="/tickets/new"
             onClick={onClickLink}
             aria-label={isCollapsed ? t('sidebar.createTicket') : undefined}
-            onMouseEnter={(e: React.MouseEvent<HTMLAnchorElement>) => handleMouseEnter(e, t('sidebar.createTicket'))}
+            onMouseEnter={(e: React.MouseEvent<HTMLAnchorElement>) => {
+              prefetchRoute('/tickets/new');
+              handleMouseEnter(e, t('sidebar.createTicket'));
+            }}
+            onFocus={() => prefetchRoute('/tickets/new')}
             onMouseLeave={handleMouseLeave}
             style={{
               width: '100%',
@@ -587,6 +640,8 @@ function MainSidebarComponent({ onClickLink, isCollapsed = false }: SidebarProps
                               key={child.path}
                               href={child.path}
                               onClick={onClickLink}
+                              onMouseEnter={() => prefetchRoute(child.path)}
+                              onFocus={() => prefetchRoute(child.path)}
                               aria-current={isChildActive ? 'page' : undefined}
                               style={{
                                 display: 'flex',
@@ -621,7 +676,11 @@ function MainSidebarComponent({ onClickLink, isCollapsed = false }: SidebarProps
                   aria-current={isActive ? 'page' : undefined}
                   aria-label={isCollapsed ? item.label : undefined}
                   className={`sidebar-btn-premium ${isActive ? 'active' : ''}`}
-                  onMouseEnter={(e: React.MouseEvent<HTMLAnchorElement>) => handleMouseEnter(e, item.label)}
+                  onMouseEnter={(e: React.MouseEvent<HTMLAnchorElement>) => {
+                    prefetchRoute(item.path);
+                    handleMouseEnter(e, item.label);
+                  }}
+                  onFocus={() => prefetchRoute(item.path)}
                   onMouseLeave={handleMouseLeave}
                   style={{
                     height: '36px',

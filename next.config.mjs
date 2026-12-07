@@ -29,6 +29,12 @@ const nextConfig = {
     // lucide-react has 1,583 modules — this reduces cold start by ~40%
     // and dev boot by ~2-3s without touching any import statements.
     optimizePackageImports: ['lucide-react', 'recharts', '@line/liff'],
+    // Keep Client Router Cache warm for 30s on dynamic routes so back-and-forth
+    // navigation feels instant while Realtime Broadcast / SWR refreshes live data.
+    staleTimes: {
+      dynamic: 30,
+      static: 180,
+    },
   },
   // Secure by Default HTTP headers (ISO/IEC 27001 IP-MS-15 5.3)
   async headers() {

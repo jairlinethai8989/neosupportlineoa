@@ -8,6 +8,10 @@ import { invalidateAllPreviewCaches } from '@/lib/reports/previewCache';
 export const CACHE_TAGS = {
   masterData: 'master-data',
   reporting: 'reporting',
+  liveCounts: 'live-counts',
+  ticketsAll: 'tickets-all',
+  inboxAll: 'inbox-all',
+  userScope: (userId: string) => `user:${userId}:scope`,
   project: (projectId: string) => `project:${projectId}`,
   projectTickets: (projectId: string) => `project:${projectId}:tickets`,
   projectInbox: (projectId: string) => `project:${projectId}:inbox`,
@@ -56,6 +60,9 @@ export function invalidateProjectCaches(params?: {
     invalidateTagSafe(CACHE_TAGS.masterData);
   }
 
+  invalidateTagSafe(CACHE_TAGS.liveCounts);
+  invalidateTagSafe(CACHE_TAGS.ticketsAll);
+  invalidateTagSafe(CACHE_TAGS.inboxAll);
   invalidateTagSafe(CACHE_TAGS.reporting);
   invalidateAllPreviewCaches();
 }
