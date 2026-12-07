@@ -12,6 +12,8 @@ import {
   saveBrandingInputSchema,
   saveGoogleSheetsUrlInputSchema,
   saveSlaRulesInputSchema,
+  saveTicketNumberConfigInputSchema,
+  seedTicketSequenceInputSchema,
   toggleMasterItemInputSchema,
   updateMasterItemInputSchema,
   updateMyProfileInputSchema,
@@ -23,11 +25,18 @@ import {
   type SaveBrandingInput,
   type SaveGoogleSheetsUrlInput,
   type SaveSlaRulesInput,
+  type SaveTicketNumberConfigInput,
+  type SeedTicketSequenceInput,
   type ToggleMasterItemInput,
   type UpdateMasterItemInput,
   type UpdateMyProfileInput,
   type UpdateStaffPermissionsInput,
 } from './schemas';
+import {
+  computePeriodKey,
+  computeScopeKey,
+} from '@/modules/tickets/ticketNumbering';
+import { resolveTicketNumberConfigServer } from '@/modules/tickets/ticketNumbering.server';
 
 async function assertPermission(
   userId: string,
@@ -522,4 +531,152 @@ export async function updateStaffPermissionsServer(input: UpdateStaffPermissions
   });
 
   return { ok: true };
+}
+
+// --- Ticket Numbering Settings ---
+export async function getTicketNumberSettingsBundleServer(projectId?: string | null) {
+  const { userId, scope } = await requireStaffContext();
+  await assertPermission(userId, scope, 'settings_master', 'view');
+
+  const safeProjectId = projectId ? parseInput(uuidSchema, projectId) : null;
+  const { config, isProjectOverride } = await resolveTicketNumberConfigServer(safeProjectId);
+  const periodKey = computePeriodKey(config.reset_period);
+
+  let sequences: Array<{ scope_key: string; period_key: string; last_number: number; updated_at: string }> = [];
+  let migrationRequired = false;
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('ticket_number_sequences')
+      .select('scope_key, period_key, last_number, updated_at')
+      .eq('period_key', periodKey)
+      .order('updated_at', { ascending: false })
+      .limit(100);
+
+    if (error) {
+      if (error.code === '42P01' || error.code === 'PGRST205') {
+        migrationRequired = true;
+      } else {
+        throw new DomainError('INTERNAL_ERROR', error.message, 500);
+      }
+    } else {
+      sequences = (data || []) as Array<{
+        scope_key: string;
+        period_key: string;
+        last_number: number;
+        updated_at: string;
+      }>;
+    }
+  } catch (err) {
+    if (err instanceof DomainError) throw err;
+    migrationRequired = true;
+  }
+
+  return {
+    config,
+    isProjectOverride,
+    periodKey,
+    sequences,
+    migrationRequired,
+  };
+}
+
+export async function saveTicketNumberConfigServer(input: SaveTicketNumberConfigInput) {
+  const parsed = parseInput(saveTicketNumberConfigInputSchema, input);
+  const { userId, scope } = await requireStaffContext();
+  await assertPermission(userId, scope, 'settings_master', 'edit');
+
+  const targetProjectId = parsed.project_id || null;
+  const cleanPrefix = parsed.prefix.toUpperCase();
+
+  let existingQuery = supabaseAdmin
+    .from('ticket_number_configs')
+    .select('id')
+    .limit(1);
+
+  if (targetProjectId) {
+    existingQuery = existingQuery.eq('project_id', targetProjectId);
+  } else {
+    existingQuery = existingQuery.is('project_id', null);
+  }
+
+  const { data: existing, error: fetchError } = await existingQuery.maybeSingle();
+  if (fetchError) {
+    throw new DomainError('INTERNAL_ERROR', fetchError.message, 500);
+  }
+
+  const payload = {
+    project_id: targetProjectId,
+    prefix: cleanPrefix,
+    include_org: parsed.include_org,
+    include_project: parsed.include_project,
+    date_format: parsed.date_format,
+    separator: parsed.separator,
+    reset_period: parsed.reset_period,
+    sequence_scope: parsed.sequence_scope,
+    seq_digits: parsed.seq_digits,
+    updated_by: userId,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (existing?.id) {
+    const { error } = await supabaseAdmin
+      .from('ticket_number_configs')
+      .update(payload)
+      .eq('id', existing.id);
+    if (error) throw new DomainError('INTERNAL_ERROR', error.message, 500);
+  } else {
+    const { error } = await supabaseAdmin.from('ticket_number_configs').insert([payload]);
+    if (error) throw new DomainError('INTERNAL_ERROR', error.message, 500);
+  }
+
+  await writeSystemAuditLog(userId, {
+    action_type: 'TICKET_NUMBER_CONFIG_UPDATE',
+    entity_type: 'TICKET_NUMBER_CONFIG',
+    entity_id: targetProjectId || 'global',
+    new_data: payload,
+    note: `Updated ticket numbering format (${cleanPrefix}, ${parsed.date_format}, ${parsed.reset_period}) for ${targetProjectId ? `project ${targetProjectId}` : 'global default'}`,
+  });
+
+  invalidateProjectCaches({ projectId: targetProjectId, includeMasterData: true });
+  return { ok: true };
+}
+
+export async function seedTicketSequenceServer(input: SeedTicketSequenceInput) {
+  const parsed = parseInput(seedTicketSequenceInputSchema, input);
+  const { userId, scope } = await requireStaffContext();
+  await assertPermission(userId, scope, 'settings_master', 'edit');
+
+  const scopeKey = computeScopeKey(
+    parsed.sequence_scope,
+    parsed.project_id || null,
+    parsed.organization_id || null
+  );
+  const periodKey = computePeriodKey(parsed.reset_period);
+
+  const { error } = await supabaseAdmin
+    .from('ticket_number_sequences')
+    .upsert(
+      [
+        {
+          scope_key: scopeKey,
+          period_key: periodKey,
+          last_number: parsed.last_number,
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      { onConflict: 'scope_key,period_key' }
+    );
+
+  if (error) throw new DomainError('INTERNAL_ERROR', error.message, 500);
+
+  await writeSystemAuditLog(userId, {
+    action_type: 'TICKET_SEQUENCE_SEED',
+    entity_type: 'TICKET_NUMBER_SEQUENCE',
+    entity_id: `${scopeKey}@${periodKey}`,
+    new_data: { scopeKey, periodKey, lastNumber: parsed.last_number },
+    note: `Set ticket sequence counter ${scopeKey} (${periodKey}) to ${parsed.last_number}`,
+  });
+
+  return { ok: true, scopeKey, periodKey, lastNumber: parsed.last_number };
 }

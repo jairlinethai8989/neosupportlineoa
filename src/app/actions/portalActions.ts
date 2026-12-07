@@ -25,6 +25,7 @@ import {
   dispatchNewTicketNotification,
 } from '@/modules/notifications/service';
 import { canCustomerViewPortalTicket } from '@/modules/shared/businessRules';
+import { generateTicketNumberServer } from '@/modules/tickets/ticketNumbering.server';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const APP_BASE_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://neoworkspace.vercel.app').replace(/\/$/, '');
@@ -73,7 +74,7 @@ export async function createPortalTicketAction(input: {
 
   let customerQuery = supabaseAdmin
     .from('customers')
-    .select('id, display_name, organization_id, department_id, project_id, organizations(name, abbreviation)')
+    .select('id, display_name, organization_id, department_id, project_id, organizations(name, abbreviation, code, ticket_prefix)')
     .eq('line_user_id', identity.lineUserId);
 
   if (realProjectId) {
@@ -94,13 +95,22 @@ export async function createPortalTicketAction(input: {
   const orgRel = Array.isArray(customer.organizations)
     ? customer.organizations[0]
     : customer.organizations;
-  const hospitalAbbr = (orgRel as { abbreviation?: string | null } | null)?.abbreviation || project?.code || 'NEO';
-  const orgName = (orgRel as { name?: string | null } | null)?.name || 'ไม่ระบุหน่วยงาน';
+  const orgTyped = orgRel as {
+    name?: string | null;
+    abbreviation?: string | null;
+    code?: string | null;
+    ticket_prefix?: string | null;
+  } | null;
+  const orgName = orgTyped?.name || 'ไม่ระบุหน่วยงาน';
 
   const now = new Date();
-  const dateStr = now.toISOString().slice(2, 10).replace(/-/g, '');
-  const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
-  const ticketNo = `${hospitalAbbr}-${dateStr}-${randomSuffix}`;
+  const ticketNo = await generateTicketNumberServer({
+    projectId: effectiveProjectId,
+    organizationId: customer.organization_id,
+    orgCodeHint: orgTyped?.abbreviation || orgTyped?.code || orgTyped?.ticket_prefix || null,
+    projectCodeHint: project?.code || null,
+    nowMs: now.getTime(),
+  });
 
   const resolvedPriority = impactLevel === 'major' ? 'High' : 'Medium';
 

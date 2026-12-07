@@ -17,6 +17,7 @@ All schema changes from v3.0 onward MUST be added as timestamped SQL migrations 
 11. `20261128000011_ticket_state_machine_constraints.sql` — Phase 3 Atomic Ticket State Machine transition RPC (`transition_ticket_status_atomic`)
 12. `20261128000012_outbox_sweep_pg_cron.sql` — v3.0.1 Outbox stuck-event reclaimer (`*/5`) & `configure_outbox_sweep_cron(...)` helper for 2-minute HTTP sweep via `pg_cron` + `pg_net`
 13. `20261206000013_proactive_sla_reminders_pg_cron.sql` — `configure_sla_reminders_cron(...)` helper for 15-minute proactive SLA & stale Fix Completed LINE group reminders via `pg_cron` + `pg_net`
+14. `20261207000014_ticket_numbering_config.sql` — Configurable ticket numbering (`ticket_number_configs`, `ticket_number_sequences`, and atomic `next_ticket_sequence` RPC)
 
 ## Useful Commands
 
